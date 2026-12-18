@@ -1,5 +1,6 @@
 //! Everything the UI asks the index for.
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::Path;
 
@@ -663,14 +664,18 @@ impl<'a> Query<'a> {
         let mut texts: HashMap<i64, (String, Vec<u8>)> = HashMap::new();
         let mut out = Vec::new();
         for (file, line, start, len) in rows {
-            if !texts.contains_key(&file) {
-                let path: String =
-                    self.conn
-                        .query_row("SELECT path FROM files WHERE id = ?1", [file], |r| r.get(0))?;
-                let bytes = std::fs::read(&path).unwrap_or_default();
-                texts.insert(file, (path, bytes));
-            }
-            let (path, bytes) = &texts[&file];
+            let (path, bytes) = match texts.entry(file) {
+                Entry::Occupied(e) => e.into_mut(),
+                Entry::Vacant(e) => {
+                    let path: String = self.conn.query_row(
+                        "SELECT path FROM files WHERE id = ?1",
+                        [file],
+                        |r| r.get(0),
+                    )?;
+                    let bytes = std::fs::read(&path).unwrap_or_default();
+                    e.insert((path, bytes))
+                }
+            };
             out.push(Site {
                 file,
                 path: self.relative(path),

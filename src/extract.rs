@@ -47,6 +47,8 @@ pub struct Assign {
 #[derive(Default)]
 pub struct FileFacts {
     pub path: u32,
+    /// Walked by every unit that includes it rather than by one owner.
+    pub shared: bool,
     pub occurrences: Vec<Occurrence>,
     pub assigns: Vec<Assign>,
 }
@@ -59,8 +61,10 @@ pub struct TuFacts {
     pub errors: usize,
 }
 
-/// Which translation unit owns which file. A header is walked once, by
-/// whichever unit reaches it first; everyone else skips it.
+/// Which translation unit owns which file. A guarded header is walked once,
+/// by whichever unit reaches it first; everyone else skips it. Unguarded
+/// files (X-macro tables, .def files) can mean something different in each
+/// unit, so they never get here.
 pub struct Claims {
     owners: Mutex<HashMap<String, u32>>,
 }
@@ -107,7 +111,8 @@ enum Visit {
 struct Extractor<'a> {
     root: &'a Path,
     claims: &'a Claims,
-    tu: u32,
+    tu: &'a Tu,
+    unit: u32,
 
     paths: Vec<String>,
     path_index: HashMap<usize, u32>,
@@ -123,11 +128,12 @@ struct Extractor<'a> {
     expansions: Vec<(usize, usize)>,
 }
 
-pub fn extract(tu: &Tu, tu_id: u32, root: &Path, claims: &Claims) -> TuFacts {
+pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
     let mut x = Extractor {
         root,
         claims,
-        tu: tu_id,
+        tu,
+        unit,
         paths: Vec::new(),
         path_index: HashMap::new(),
         visit: HashMap::new(),
@@ -201,10 +207,13 @@ impl Extractor<'_> {
             };
         }
         let p = self.path_of(file);
-        let take = self.inside_root(file) && self.claims.claim(&self.paths[p as usize], self.tu);
+        let shared = !self.tu.is_guarded(file);
+        let take = self.inside_root(file)
+            && (shared || self.claims.claim(&self.paths[p as usize], self.unit));
         let v = if take {
             self.files.push(FileFacts {
                 path: p,
+                shared,
                 ..Default::default()
             });
             self.sources.push(None);

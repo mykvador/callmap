@@ -213,7 +213,7 @@ fn file(app: &App, conn: &Connection, id: i64) -> rusqlite::Result<Option<Value>
     let mut refs = Vec::new();
     let mut ids = Vec::new();
     let mut st = conn.prepare_cached(
-        "SELECT start, len, symbol, role FROM occurrences WHERE file = ?1 AND role & ?2 = 0 ORDER BY start",
+        "SELECT DISTINCT start, len, symbol, role FROM occurrences WHERE file = ?1 AND role & ?2 = 0 ORDER BY start",
     )?;
     let rows = st.query_map(params![id, role::MACRO], |r| {
         Ok((

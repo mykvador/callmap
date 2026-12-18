@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use rusqlite::{Connection, OpenFlags, params};
@@ -8,7 +8,7 @@ use crate::model::{EdgeKind, Kind, flag};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -17,7 +17,8 @@ CREATE TABLE IF NOT EXISTS files (
     path TEXT NOT NULL UNIQUE,
     mtime INTEGER NOT NULL DEFAULT 0,
     size INTEGER NOT NULL DEFAULT 0,
-    owner INTEGER
+    owner INTEGER,
+    shared INTEGER
 );
 CREATE TABLE IF NOT EXISTS units (
     id INTEGER PRIMARY KEY,
@@ -46,6 +47,7 @@ CREATE TABLE IF NOT EXISTS symbols (
 CREATE INDEX IF NOT EXISTS symbols_parent ON symbols (parent);
 CREATE INDEX IF NOT EXISTS symbols_file ON symbols (file);
 CREATE TABLE IF NOT EXISTS occurrences (
+    unit INTEGER NOT NULL,
     file INTEGER NOT NULL,
     start INTEGER NOT NULL,
     len INTEGER NOT NULL,
@@ -56,7 +58,9 @@ CREATE TABLE IF NOT EXISTS occurrences (
 );
 CREATE INDEX IF NOT EXISTS occurrences_file ON occurrences (file, start);
 CREATE INDEX IF NOT EXISTS occurrences_symbol ON occurrences (symbol, container);
+CREATE INDEX IF NOT EXISTS occurrences_unit ON occurrences (unit);
 CREATE TABLE IF NOT EXISTS assigns (
+    unit INTEGER NOT NULL,
     file INTEGER NOT NULL,
     start INTEGER NOT NULL,
     line INTEGER NOT NULL,
@@ -64,7 +68,7 @@ CREATE TABLE IF NOT EXISTS assigns (
     value INTEGER NOT NULL,
     container INTEGER
 );
-CREATE INDEX IF NOT EXISTS assigns_file ON assigns (file);
+CREATE INDEX IF NOT EXISTS assigns_unit ON assigns (unit);
 CREATE INDEX IF NOT EXISTS assigns_pair ON assigns (slot, value);
 CREATE TABLE IF NOT EXISTS edges (
     src INTEGER NOT NULL,
@@ -218,22 +222,25 @@ impl<'c> Writer<'c> {
 
         let map = |x: u32| (x != NONE).then(|| ids[x as usize]);
         let mut occ = self.conn.prepare_cached(
-            "INSERT INTO occurrences (file, start, len, line, symbol, role, container) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO occurrences (unit, file, start, len, line, symbol, role, container)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?;
         let mut asg = self.conn.prepare_cached(
-            "INSERT INTO assigns (file, start, line, slot, value, container) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            "INSERT INTO assigns (unit, file, start, line, slot, value, container)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         )?;
         let mut own = self
             .conn
-            .prepare_cached("UPDATE files SET owner = ?2 WHERE id = ?1")?;
+            .prepare_cached("UPDATE files SET owner = ?2, shared = ?3 WHERE id = ?1")?;
         for f in &facts.files {
             let file = paths[f.path as usize];
-            own.execute(params![file, unit])?;
+            own.execute(params![file, (!f.shared).then_some(unit), f.shared])?;
             for o in &f.occurrences {
                 if o.symbol == NONE {
                     continue;
                 }
                 occ.execute(params![
+                    unit,
                     file,
                     o.start,
                     o.len,
@@ -245,6 +252,7 @@ impl<'c> Writer<'c> {
             }
             for a in &f.assigns {
                 asg.execute(params![
+                    unit,
                     file,
                     a.start,
                     a.line,
@@ -300,16 +308,28 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
         }
     }
 
+    // Files without an owner are walked by every unit that includes them, so
+    // the same reference can be stored once per unit.
+    let shared: HashSet<i64> = conn
+        .prepare("SELECT id FROM files WHERE shared = 1")?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    let mut seen: HashSet<(i64, i64, i64, u16)> = HashSet::new();
+
     let mut edges: HashMap<(i64, i64, EdgeKind), (u16, u32)> = HashMap::new();
     {
         let mut st = conn.prepare(
-            "SELECT container, symbol, role FROM occurrences WHERE container IS NOT NULL",
+            "SELECT container, symbol, role, file, start FROM occurrences WHERE container IS NOT NULL",
         )?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let src: i64 = r.get(0)?;
             let dst: i64 = r.get(1)?;
             let role: u16 = r.get(2)?;
+            let file: i64 = r.get(3)?;
+            if shared.contains(&file) && !seen.insert((file, r.get(4)?, dst, role)) {
+                continue;
+            }
             let Some(&kind) = kinds.get(&dst) else {
                 continue;
             };
@@ -327,9 +347,14 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
                 e.1 += 1;
             }
         }
-        let mut st = conn.prepare("SELECT slot, value FROM assigns")?;
+        let mut st = conn.prepare("SELECT slot, value, file, start FROM assigns")?;
         let mut rows = st.query([])?;
+        let mut seen: HashSet<(i64, i64, i64, i64)> = HashSet::new();
         while let Some(r) = rows.next()? {
+            let file: i64 = r.get(2)?;
+            if shared.contains(&file) && !seen.insert((file, r.get(3)?, r.get(0)?, r.get(1)?)) {
+                continue;
+            }
             let e = edges
                 .entry((r.get(0)?, r.get(1)?, EdgeKind::Holds))
                 .or_default();
@@ -348,12 +373,20 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
 
 /// Drop symbols nothing points at any more, e.g. after a file was edited.
 pub fn collect_garbage(conn: &Connection) -> Result<usize> {
-    conn.execute(
-        "DELETE FROM symbols WHERE
-             id NOT IN (SELECT symbol FROM occurrences)
-         AND id NOT IN (SELECT slot FROM assigns)
-         AND id NOT IN (SELECT value FROM assigns)
-         AND id NOT IN (SELECT parent FROM symbols WHERE parent IS NOT NULL)",
-        [],
-    )
+    // A struct survives while one of its fields does, so peel layer by layer.
+    let mut total = 0;
+    loop {
+        let n = conn.execute(
+            "DELETE FROM symbols WHERE
+                 id NOT IN (SELECT symbol FROM occurrences)
+             AND id NOT IN (SELECT slot FROM assigns)
+             AND id NOT IN (SELECT value FROM assigns)
+             AND id NOT IN (SELECT parent FROM symbols WHERE parent IS NOT NULL)",
+            [],
+        )?;
+        if n == 0 {
+            return Ok(total);
+        }
+        total += n;
+    }
 }

@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use clang_sys::*;
 
-pub fn load() -> Result<Arc<SharedLibrary>, String> {
+pub type Library = Arc<SharedLibrary>;
+
+pub fn load() -> Result<Library, String> {
     clang_sys::load()?;
     if !clang_getCursorBinaryOperatorKind::is_loaded() {
         return Err("libclang 17 or newer is required".into());
@@ -104,6 +106,12 @@ impl Tu {
     }
 
     /// Every file that went into this translation unit, main file included.
+    /// True when the file has an include guard or #pragma once, so it reads
+    /// the same wherever it is included.
+    pub fn is_guarded(&self, file: File) -> bool {
+        unsafe { clang_isFileMultipleIncludeGuarded(self.0, file.0) != 0 }
+    }
+
     pub fn includes(&self) -> Vec<File> {
         extern "C" fn collect(
             file: CXFile,

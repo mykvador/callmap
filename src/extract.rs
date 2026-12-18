@@ -67,18 +67,30 @@ pub struct TuFacts {
 /// unit, so they never get here.
 pub struct Claims {
     owners: Mutex<HashMap<String, u32>>,
+    /// Headers held for the unit that walked them last time. What a walk
+    /// produces depends a little on the walker (__COUNTER__ names, for one),
+    /// so a reindex that let the fastest thread win would shuffle them.
+    reserved: HashMap<String, u32>,
 }
 
 impl Claims {
-    pub fn new(taken: HashMap<String, u32>) -> Claims {
+    pub fn new(taken: HashMap<String, u32>, reserved: HashMap<String, u32>) -> Claims {
         Claims {
             owners: Mutex::new(taken),
+            reserved,
         }
     }
 
     fn claim(&self, path: &str, tu: u32) -> bool {
         let mut owners = self.owners.lock().unwrap();
-        *owners.entry(path.to_owned()).or_insert(tu) == tu
+        if let Some(&owner) = owners.get(path) {
+            return owner == tu;
+        }
+        if self.reserved.get(path).is_some_and(|&r| r != tu) {
+            return false;
+        }
+        owners.insert(path.to_owned(), tu);
+        true
     }
 }
 

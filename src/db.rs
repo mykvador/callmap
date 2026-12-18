@@ -116,8 +116,18 @@ pub fn open_ro(path: &Path) -> Result<Connection> {
 pub struct Writer<'c> {
     conn: &'c Connection,
     files: HashMap<String, i64>,
-    /// usr -> (id, how good the stored location is)
-    symbols: HashMap<String, (i64, u8)>,
+    paths: HashMap<i64, String>,
+    symbols: HashMap<String, Stored>,
+}
+
+/// Where a symbol is shown, and how good a place that is: a definition beats
+/// a declaration. Between equals the first in path order wins, so the answer
+/// does not depend on which unit finished parsing first.
+#[derive(Clone, Copy)]
+struct Stored {
+    id: i64,
+    rank: u8,
+    place: Option<(i64, u32, u32)>,
 }
 
 fn place_rank(defined: bool, placed: bool) -> u8 {
@@ -131,23 +141,32 @@ fn place_rank(defined: bool, placed: bool) -> u8 {
 impl<'c> Writer<'c> {
     pub fn new(conn: &'c Connection) -> Result<Writer<'c>> {
         let mut files = HashMap::new();
+        let mut paths = HashMap::new();
         let mut st = conn.prepare("SELECT path, id FROM files")?;
-        for row in st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))? {
             let (p, id) = row?;
+            paths.insert(id, p.clone());
             files.insert(p, id);
         }
         let mut symbols = HashMap::new();
         let mut st =
-            conn.prepare("SELECT usr, id, flags & ?1 != 0, file IS NOT NULL FROM symbols")?;
+            conn.prepare("SELECT usr, id, flags & ?1 != 0, file, line, col FROM symbols")?;
         for row in st.query_map([flag::DEFINED], |r| {
-            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            let file: Option<i64> = r.get(3)?;
+            let place = match file {
+                Some(f) => Some((f, r.get(4)?, r.get(5)?)),
+                None => None,
+            };
+            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, place))
         })? {
-            let (usr, id, defined, placed) = row?;
-            symbols.insert(usr, (id, place_rank(defined, placed)));
+            let (usr, id, defined, place) = row?;
+            let rank = place_rank(defined, place.is_some());
+            symbols.insert(usr, Stored { id, rank, place });
         }
         Ok(Writer {
             conn,
             files,
+            paths,
             symbols,
         })
     }
@@ -163,7 +182,17 @@ impl<'c> Writer<'c> {
         )?;
         let id = self.conn.last_insert_rowid();
         self.files.insert(path.to_owned(), id);
+        self.paths.insert(id, path.to_owned());
         Ok(id)
+    }
+
+    fn earlier(&self, a: Option<(i64, u32, u32)>, b: Option<(i64, u32, u32)>) -> bool {
+        match (a, b) {
+            (Some((fa, la, ca)), Some((fb, lb, cb))) => {
+                (self.paths[&fa].as_str(), la, ca) < (self.paths[&fb].as_str(), lb, cb)
+            }
+            _ => false,
+        }
     }
 
     pub fn write(&mut self, unit: i64, facts: &TuFacts) -> Result<()> {
@@ -182,16 +211,26 @@ impl<'c> Writer<'c> {
         )?;
         for (i, s) in facts.symbols.iter().enumerate() {
             let rank = place_rank(s.flags & flag::DEFINED != 0, s.place.is_some());
-            let (file, line, col) = match s.place {
-                Some((p, l, c)) => (Some(paths[p as usize]), Some(l), Some(c)),
+            let place = s.place.map(|(p, l, c)| (paths[p as usize], l, c));
+            let (file, line, col) = match place {
+                Some((f, l, c)) => (Some(f), Some(l), Some(c)),
                 None => (None, None, None),
             };
             match self.symbols.get(&s.usr).copied() {
-                Some((id, stored)) => {
-                    ids[i] = id;
-                    if rank > stored {
-                        update.execute(params![id, s.flags, s.ty, file, line, col])?;
-                        self.symbols.insert(s.usr.clone(), (id, rank));
+                Some(stored) => {
+                    ids[i] = stored.id;
+                    if rank > stored.rank
+                        || (rank == stored.rank && self.earlier(place, stored.place))
+                    {
+                        update.execute(params![stored.id, s.flags, s.ty, file, line, col])?;
+                        self.symbols.insert(
+                            s.usr.clone(),
+                            Stored {
+                                id: stored.id,
+                                rank,
+                                place,
+                            },
+                        );
                     }
                 }
                 None => {
@@ -207,7 +246,8 @@ impl<'c> Writer<'c> {
                     ])?;
                     let id = self.conn.last_insert_rowid();
                     ids[i] = id;
-                    self.symbols.insert(s.usr.clone(), (id, rank));
+                    self.symbols
+                        .insert(s.usr.clone(), Stored { id, rank, place });
                 }
             }
         }

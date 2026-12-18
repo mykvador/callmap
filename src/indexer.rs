@@ -48,7 +48,7 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     let conn = db::open_rw(&opts.db).map_err(|e| format!("{}: {e}", opts.db.display()))?;
     let sql = |e: rusqlite::Error| e.to_string();
 
-    let mut jobs = plan(&conn, &units).map_err(sql)?;
+    let (mut jobs, mut reserved, wiped) = plan(&conn, &units).map_err(sql)?;
     let mut reindexed = 0;
     let mut failed = Vec::new();
     let mut with_errors = 0;
@@ -61,7 +61,8 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         }
         reindexed += jobs.len();
         let taken = claimed(&conn).map_err(sql)?;
-        let round = parse(&lib, &conn, &jobs, taken, opts, &mut progress).map_err(sql)?;
+        let claims = Claims::new(taken, std::mem::take(&mut reserved));
+        let round = parse(&lib, &conn, &jobs, claims, opts, &mut progress).map_err(sql)?;
         failed.extend(round.failed);
         with_errors += round.with_errors;
         jobs = adopt_orphans(&conn, &units, &opts.root).map_err(sql)?;
@@ -70,14 +71,18 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     progress.finish();
 
     let finish = || -> rusqlite::Result<(usize, i64, i64)> {
-        conn.execute_batch("BEGIN")?;
-        db::collect_garbage(&conn)?;
-        let edges = db::rebuild_edges(&conn)?;
-        conn.execute(
-            "INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?1), ('clang', ?2)",
-            params![opts.root.display().to_string(), clang::version()],
-        )?;
-        conn.execute_batch("COMMIT; ANALYZE; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        if wiped {
+            conn.execute_batch("BEGIN")?;
+            db::collect_garbage(&conn)?;
+            db::rebuild_edges(&conn)?;
+            conn.execute(
+                "INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?1), ('clang', ?2)",
+                params![opts.root.display().to_string(), clang::version()],
+            )?;
+            conn.execute_batch("COMMIT; ANALYZE; PRAGMA wal_checkpoint(TRUNCATE);")?;
+        }
+        let edges =
+            conn.query_row("SELECT count(*) FROM edges", [], |r| r.get::<_, i64>(0))? as usize;
         let symbols = conn.query_row("SELECT count(*) FROM symbols", [], |r| r.get(0))?;
         let occurrences = conn.query_row(
             "SELECT (SELECT count(*) FROM occurrences o JOIN files f ON f.id = o.file WHERE f.shared = 0)
@@ -111,11 +116,10 @@ fn parse(
     lib: &clang::Library,
     conn: &Connection,
     jobs: &[Job],
-    taken: HashMap<String, u32>,
+    claims: Claims,
     opts: &Options,
     progress: &mut Progress,
 ) -> rusqlite::Result<Round> {
-    let claims = Claims::new(taken);
     let next = AtomicUsize::new(0);
     let (tx, rx) = mpsc::sync_channel::<Done>(opts.jobs * 2);
     let mut round = Round {
@@ -180,7 +184,10 @@ fn parse(
 
 /// Work out which units need parsing again and wipe what they produced
 /// last time.
-fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<Vec<Job>> {
+fn plan(
+    conn: &Connection,
+    units: &[Unit],
+) -> rusqlite::Result<(Vec<Job>, HashMap<String, u32>, bool)> {
     conn.execute_batch("BEGIN")?;
 
     let mut known: HashMap<(String, String), i64> = HashMap::new();
@@ -248,6 +255,16 @@ fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<Vec<Job>> {
         .copied()
         .filter(|id| !live.contains(id))
         .collect();
+    let mut reserved = HashMap::new();
+    {
+        let mut st = conn.prepare("SELECT path, owner FROM files WHERE owner IS NOT NULL")?;
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (path, owner) = row?;
+            if dirty.contains(&owner) {
+                reserved.insert(path, owner as u32);
+            }
+        }
+    }
     dirty.extend(&gone);
 
     wipe(conn, &dirty)?;
@@ -260,7 +277,7 @@ fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<Vec<Job>> {
     jobs.sort_by_cached_key(|j| {
         std::cmp::Reverse(std::fs::metadata(&j.file).map_or(0, |m| m.len()))
     });
-    Ok(jobs)
+    Ok((jobs, reserved, !dirty.is_empty()))
 }
 
 fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
@@ -328,8 +345,7 @@ fn adopt_orphans(conn: &Connection, units: &[Unit], root: &Path) -> rusqlite::Re
     let mut jobs = Vec::new();
     let mut st = conn.prepare("SELECT id, file, args FROM units WHERE id = ?1")?;
     for &id in &picked {
-        let (file, args): (String, String) =
-            st.query_row([id], |r| Ok((r.get(1)?, r.get(2)?)))?;
+        let (file, args): (String, String) = st.query_row([id], |r| Ok((r.get(1)?, r.get(2)?)))?;
         let args: Vec<String> = args.split('\u{1f}').map(str::to_owned).collect();
         if units.iter().any(|u| u.file == Path::new(&file)) {
             jobs.push(Job {

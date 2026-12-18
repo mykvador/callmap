@@ -72,8 +72,15 @@ pub fn guess(root: &Path) -> Vec<Unit> {
     );
     sources.sort();
 
-    let mut args = vec!["-xc".to_string(), format!("-I{}", root.display())];
-    args.extend(header_dirs.iter().map(|d| format!("-I{}", d.display())));
+    // Header directories go in as -iquote, so a project's own fcntl.h does not
+    // shadow the system one for files that include <fcntl.h>. No builtins either:
+    // kernels routinely define their own log() or printf().
+    let mut args = vec![
+        "-xc".to_string(),
+        "-fno-builtin".to_string(),
+        format!("-I{}", root.display()),
+    ];
+    args.extend(header_dirs.iter().map(|d| format!("-iquote{}", d.display())));
     args.extend(defaults());
     sources
         .into_iter()
@@ -179,6 +186,7 @@ pub fn sanitize(raw: &[String], dir: &Path) -> Vec<String> {
             || a.starts_with("-march=")
             || a.starts_with("-mcpu=")
             || a.starts_with("-O")
+            || a.starts_with("-fno-builtin-")
             || matches!(
                 a,
                 "-nostdinc"

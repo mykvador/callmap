@@ -1,0 +1,359 @@
+use std::collections::HashMap;
+use std::path::Path;
+
+use rusqlite::{Connection, OpenFlags, params};
+
+use crate::extract::{NONE, TuFacts};
+use crate::model::{EdgeKind, Kind, flag};
+
+pub type Result<T> = rusqlite::Result<T>;
+
+const SCHEMA_VERSION: i64 = 1;
+
+const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS files (
+    id INTEGER PRIMARY KEY,
+    path TEXT NOT NULL UNIQUE,
+    mtime INTEGER NOT NULL DEFAULT 0,
+    size INTEGER NOT NULL DEFAULT 0,
+    owner INTEGER
+);
+CREATE TABLE IF NOT EXISTS units (
+    id INTEGER PRIMARY KEY,
+    file TEXT NOT NULL,
+    args TEXT NOT NULL,
+    errors INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (file, args)
+);
+CREATE TABLE IF NOT EXISTS unit_deps (
+    unit INTEGER NOT NULL,
+    file INTEGER NOT NULL,
+    PRIMARY KEY (unit, file)
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS symbols (
+    id INTEGER PRIMARY KEY,
+    usr TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    kind INTEGER NOT NULL,
+    parent INTEGER,
+    flags INTEGER NOT NULL DEFAULT 0,
+    type TEXT NOT NULL DEFAULT '',
+    file INTEGER,
+    line INTEGER,
+    col INTEGER
+);
+CREATE INDEX IF NOT EXISTS symbols_parent ON symbols (parent);
+CREATE INDEX IF NOT EXISTS symbols_file ON symbols (file);
+CREATE TABLE IF NOT EXISTS occurrences (
+    file INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    len INTEGER NOT NULL,
+    line INTEGER NOT NULL,
+    symbol INTEGER NOT NULL,
+    role INTEGER NOT NULL,
+    container INTEGER
+);
+CREATE INDEX IF NOT EXISTS occurrences_file ON occurrences (file, start);
+CREATE INDEX IF NOT EXISTS occurrences_symbol ON occurrences (symbol, container);
+CREATE TABLE IF NOT EXISTS assigns (
+    file INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    line INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    value INTEGER NOT NULL,
+    container INTEGER
+);
+CREATE INDEX IF NOT EXISTS assigns_file ON assigns (file);
+CREATE INDEX IF NOT EXISTS assigns_pair ON assigns (slot, value);
+CREATE TABLE IF NOT EXISTS edges (
+    src INTEGER NOT NULL,
+    dst INTEGER NOT NULL,
+    kind INTEGER NOT NULL,
+    roles INTEGER NOT NULL,
+    n INTEGER NOT NULL,
+    PRIMARY KEY (src, kind, dst)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS edges_dst ON edges (dst, kind);
+";
+
+pub fn open_rw(path: &Path) -> Result<Connection> {
+    let conn = Connection::open(path)?;
+    conn.execute_batch(
+        "PRAGMA journal_mode = WAL;
+         PRAGMA synchronous = OFF;
+         PRAGMA cache_size = -262144;
+         PRAGMA temp_store = MEMORY;",
+    )?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version != SCHEMA_VERSION {
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS units;
+             DROP TABLE IF EXISTS unit_deps; DROP TABLE IF EXISTS symbols;
+             DROP TABLE IF EXISTS occurrences; DROP TABLE IF EXISTS assigns; DROP TABLE IF EXISTS edges;",
+        )?;
+        conn.execute_batch(SCHEMA)?;
+        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    Ok(conn)
+}
+
+pub fn open_ro(path: &Path) -> Result<Connection> {
+    let conn = Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    conn.execute_batch("PRAGMA cache_size = -65536; PRAGMA mmap_size = 1073741824;")?;
+    Ok(conn)
+}
+
+/// Maps the per-unit numbering used by the extractor onto rows in the
+/// database. Lives for a whole indexing run; one instance, one thread.
+pub struct Writer<'c> {
+    conn: &'c Connection,
+    files: HashMap<String, i64>,
+    /// usr -> (id, how good the stored location is)
+    symbols: HashMap<String, (i64, u8)>,
+}
+
+fn place_rank(defined: bool, placed: bool) -> u8 {
+    match (defined, placed) {
+        (true, true) => 2,
+        (_, true) => 1,
+        _ => 0,
+    }
+}
+
+impl<'c> Writer<'c> {
+    pub fn new(conn: &'c Connection) -> Result<Writer<'c>> {
+        let mut files = HashMap::new();
+        let mut st = conn.prepare("SELECT path, id FROM files")?;
+        for row in st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))? {
+            let (p, id) = row?;
+            files.insert(p, id);
+        }
+        let mut symbols = HashMap::new();
+        let mut st =
+            conn.prepare("SELECT usr, id, flags & ?1 != 0, file IS NOT NULL FROM symbols")?;
+        for row in st.query_map([flag::DEFINED], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })? {
+            let (usr, id, defined, placed) = row?;
+            symbols.insert(usr, (id, place_rank(defined, placed)));
+        }
+        Ok(Writer {
+            conn,
+            files,
+            symbols,
+        })
+    }
+
+    pub fn file_id(&mut self, path: &str) -> Result<i64> {
+        if let Some(&id) = self.files.get(path) {
+            return Ok(id);
+        }
+        let (mtime, size) = stat(path);
+        self.conn.execute(
+            "INSERT INTO files (path, mtime, size) VALUES (?1, ?2, ?3)",
+            params![path, mtime, size],
+        )?;
+        let id = self.conn.last_insert_rowid();
+        self.files.insert(path.to_owned(), id);
+        Ok(id)
+    }
+
+    pub fn write(&mut self, unit: i64, facts: &TuFacts) -> Result<()> {
+        let mut paths = Vec::with_capacity(facts.paths.len());
+        for p in &facts.paths {
+            paths.push(self.file_id(p)?);
+        }
+
+        let mut ids = vec![0i64; facts.symbols.len()];
+        let mut insert = self.conn.prepare_cached(
+            "INSERT INTO symbols (usr, name, kind, parent, flags, type, file, line, col)
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8)",
+        )?;
+        let mut update = self.conn.prepare_cached(
+            "UPDATE symbols SET flags = ?2, type = ?3, file = ?4, line = ?5, col = ?6 WHERE id = ?1",
+        )?;
+        for (i, s) in facts.symbols.iter().enumerate() {
+            let rank = place_rank(s.flags & flag::DEFINED != 0, s.place.is_some());
+            let (file, line, col) = match s.place {
+                Some((p, l, c)) => (Some(paths[p as usize]), Some(l), Some(c)),
+                None => (None, None, None),
+            };
+            match self.symbols.get(&s.usr).copied() {
+                Some((id, stored)) => {
+                    ids[i] = id;
+                    if rank > stored {
+                        update.execute(params![id, s.flags, s.ty, file, line, col])?;
+                        self.symbols.insert(s.usr.clone(), (id, rank));
+                    }
+                }
+                None => {
+                    insert.execute(params![
+                        s.usr,
+                        s.name,
+                        s.kind as u8,
+                        s.flags,
+                        s.ty,
+                        file,
+                        line,
+                        col
+                    ])?;
+                    let id = self.conn.last_insert_rowid();
+                    ids[i] = id;
+                    self.symbols.insert(s.usr.clone(), (id, rank));
+                }
+            }
+        }
+        let mut parent = self
+            .conn
+            .prepare_cached("UPDATE symbols SET parent = ?2 WHERE id = ?1 AND parent IS NULL")?;
+        for (i, s) in facts.symbols.iter().enumerate() {
+            if s.parent != NONE {
+                parent.execute(params![ids[i], ids[s.parent as usize]])?;
+            }
+        }
+
+        let map = |x: u32| (x != NONE).then(|| ids[x as usize]);
+        let mut occ = self.conn.prepare_cached(
+            "INSERT INTO occurrences (file, start, len, line, symbol, role, container) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
+        let mut asg = self.conn.prepare_cached(
+            "INSERT INTO assigns (file, start, line, slot, value, container) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        let mut own = self
+            .conn
+            .prepare_cached("UPDATE files SET owner = ?2 WHERE id = ?1")?;
+        for f in &facts.files {
+            let file = paths[f.path as usize];
+            own.execute(params![file, unit])?;
+            for o in &f.occurrences {
+                if o.symbol == NONE {
+                    continue;
+                }
+                occ.execute(params![
+                    file,
+                    o.start,
+                    o.len,
+                    o.line,
+                    ids[o.symbol as usize],
+                    o.role,
+                    map(o.container)
+                ])?;
+            }
+            for a in &f.assigns {
+                asg.execute(params![
+                    file,
+                    a.start,
+                    a.line,
+                    ids[a.slot as usize],
+                    ids[a.value as usize],
+                    map(a.container)
+                ])?;
+            }
+        }
+
+        let mut dep = self
+            .conn
+            .prepare_cached("INSERT OR IGNORE INTO unit_deps (unit, file) VALUES (?1, ?2)")?;
+        for &d in &facts.deps {
+            dep.execute(params![unit, paths[d as usize]])?;
+        }
+        self.conn.execute(
+            "UPDATE units SET errors = ?2 WHERE id = ?1",
+            params![unit, facts.errors as i64],
+        )?;
+        Ok(())
+    }
+}
+
+pub fn stat(path: &str) -> (i64, i64) {
+    match std::fs::metadata(path) {
+        Ok(m) => {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_nanos() as i64);
+            (mtime, m.len() as i64)
+        }
+        Err(_) => (-1, -1),
+    }
+}
+
+/// Collapse occurrences and assignments into the edge table the UI walks.
+/// Cheap enough to redo from scratch after every run.
+pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
+    let mut kinds: HashMap<i64, Kind> = HashMap::new();
+    let mut parents: HashMap<i64, i64> = HashMap::new();
+    {
+        let mut st = conn.prepare("SELECT id, kind, parent FROM symbols")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let id: i64 = r.get(0)?;
+            kinds.insert(id, Kind::from_u8(r.get(1)?));
+            if let Some(p) = r.get::<_, Option<i64>>(2)? {
+                parents.insert(id, p);
+            }
+        }
+    }
+
+    let mut edges: HashMap<(i64, i64, EdgeKind), (u16, u32)> = HashMap::new();
+    {
+        let mut st = conn.prepare(
+            "SELECT container, symbol, role FROM occurrences WHERE container IS NOT NULL",
+        )?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let src: i64 = r.get(0)?;
+            let dst: i64 = r.get(1)?;
+            let role: u16 = r.get(2)?;
+            let Some(&kind) = kinds.get(&dst) else {
+                continue;
+            };
+            // Parameters and locals are private to their function; only
+            // calls through them say anything about the program's shape.
+            if matches!(kind, Kind::Param | Kind::Local) && role & crate::model::role::CALL == 0 {
+                continue;
+            }
+            if src == dst || parents.get(&dst) == Some(&src) && kind == Kind::Param {
+                continue;
+            }
+            if let Some(k) = EdgeKind::classify(role, kind) {
+                let e = edges.entry((src, dst, k)).or_default();
+                e.0 |= role;
+                e.1 += 1;
+            }
+        }
+        let mut st = conn.prepare("SELECT slot, value FROM assigns")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            let e = edges
+                .entry((r.get(0)?, r.get(1)?, EdgeKind::Holds))
+                .or_default();
+            e.1 += 1;
+        }
+    }
+
+    conn.execute("DELETE FROM edges", [])?;
+    let mut ins =
+        conn.prepare("INSERT INTO edges (src, dst, kind, roles, n) VALUES (?1, ?2, ?3, ?4, ?5)")?;
+    for ((src, dst, kind), (roles, n)) in &edges {
+        ins.execute(params![src, dst, *kind as u8, roles, n])?;
+    }
+    Ok(edges.len())
+}
+
+/// Drop symbols nothing points at any more, e.g. after a file was edited.
+pub fn collect_garbage(conn: &Connection) -> Result<usize> {
+    conn.execute(
+        "DELETE FROM symbols WHERE
+             id NOT IN (SELECT symbol FROM occurrences)
+         AND id NOT IN (SELECT slot FROM assigns)
+         AND id NOT IN (SELECT value FROM assigns)
+         AND id NOT IN (SELECT parent FROM symbols WHERE parent IS NOT NULL)",
+        [],
+    )
+}

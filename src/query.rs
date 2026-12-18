@@ -1,0 +1,640 @@
+//! Everything the UI asks the index for.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::Path;
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+
+use crate::db::Result;
+use crate::model::{EdgeKind, Kind, flag, role};
+
+const MAX_TARGETS: usize = 40;
+const MAX_ITEMS: usize = 400;
+
+#[derive(Serialize, Clone)]
+pub struct Sym {
+    pub id: i64,
+    pub name: String,
+    pub kind: Kind,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<i64>,
+    #[serde(rename = "type", skip_serializing_if = "String::is_empty")]
+    pub ty: String,
+    #[serde(rename = "static", skip_serializing_if = "std::ops::Not::not")]
+    pub is_static: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub external: bool,
+}
+
+#[derive(Serialize)]
+pub struct Item {
+    pub sym: Sym,
+    pub n: i64,
+    pub roles: u16,
+    /// The pointer a call went through, for calls that are not direct.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<Sym>,
+    /// Possible targets behind a pointer, or the fields of a struct that were touched.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub children: Vec<Item>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub truncated: bool,
+}
+
+#[derive(Serialize)]
+pub struct Group {
+    pub key: &'static str,
+    pub title: &'static str,
+    pub items: Vec<Item>,
+}
+
+#[derive(Serialize)]
+pub struct Neighborhood {
+    pub symbol: Sym,
+    pub members: Vec<Item>,
+    pub incoming: Vec<Group>,
+    pub outgoing: Vec<Group>,
+}
+
+#[derive(Serialize)]
+pub struct Site {
+    pub file: i64,
+    pub path: String,
+    pub line: i64,
+    pub start: i64,
+    pub len: i64,
+    pub text: String,
+}
+
+pub struct Query<'a> {
+    conn: &'a Connection,
+    root: &'a Path,
+}
+
+impl<'a> Query<'a> {
+    pub fn new(conn: &'a Connection, root: &'a Path) -> Query<'a> {
+        Query { conn, root }
+    }
+
+    fn relative(&self, path: &str) -> String {
+        Path::new(path)
+            .strip_prefix(self.root)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|_| path.to_owned())
+    }
+
+    pub fn sym(&self, id: i64) -> Result<Option<Sym>> {
+        self.conn
+            .prepare_cached(
+                "SELECT s.id, s.name, s.kind, p.name, s.file, f.path, s.line, s.type, s.flags
+                 FROM symbols s
+                 LEFT JOIN symbols p ON p.id = s.parent
+                 LEFT JOIN files f ON f.id = s.file
+                 WHERE s.id = ?1",
+            )?
+            .query_row([id], |r| {
+                let flags: u8 = r.get(8)?;
+                let path: Option<String> = r.get(5)?;
+                Ok(Sym {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    kind: Kind::from_u8(r.get(2)?),
+                    parent: r.get(3)?,
+                    file: r.get(4)?,
+                    path: path.map(|p| self.relative(&p)),
+                    line: r.get(6)?,
+                    ty: r.get(7)?,
+                    is_static: flags & flag::STATIC != 0,
+                    external: flags & flag::EXTERNAL != 0,
+                })
+            })
+            .optional()
+    }
+
+    fn syms(&self, ids: impl IntoIterator<Item = i64>) -> Result<HashMap<i64, Sym>> {
+        let mut out = HashMap::new();
+        for id in ids {
+            if out.contains_key(&id) {
+                continue;
+            }
+            if let Some(s) = self.sym(id)? {
+                out.insert(id, s);
+            }
+        }
+        Ok(out)
+    }
+
+    /// (other end, roles, count) for every edge of `kind` touching `id`.
+    fn edges(&self, id: i64, kind: EdgeKind, incoming: bool) -> Result<Vec<(i64, u16, i64)>> {
+        let sql = if incoming {
+            "SELECT src, roles, n FROM edges WHERE dst = ?1 AND kind = ?2"
+        } else {
+            "SELECT dst, roles, n FROM edges WHERE src = ?1 AND kind = ?2"
+        };
+        let mut st = self.conn.prepare_cached(sql)?;
+        let rows = st.query_map(params![id, kind as u8], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?;
+        rows.collect()
+    }
+
+    fn kind_of(&self, id: i64) -> Result<Option<Kind>> {
+        self.conn
+            .prepare_cached("SELECT kind FROM symbols WHERE id = ?1")?
+            .query_row([id], |r| Ok(Kind::from_u8(r.get(0)?)))
+            .optional()
+    }
+
+    /// Functions a pointer slot may end up holding, following assignments
+    /// between slots (a field set from a parameter set from an argument...).
+    pub fn targets(&self, slot: i64) -> Result<(Vec<i64>, bool)> {
+        let mut seen = HashSet::from([slot]);
+        let mut queue = VecDeque::from([slot]);
+        let mut out = Vec::new();
+        while let Some(s) = queue.pop_front() {
+            for (value, _, _) in self.edges(s, EdgeKind::Holds, false)? {
+                if !seen.insert(value) {
+                    continue;
+                }
+                match self.kind_of(value)? {
+                    Some(Kind::Function) => {
+                        out.push(value);
+                        if out.len() >= MAX_TARGETS {
+                            return Ok((out, true));
+                        }
+                    }
+                    Some(k) if k.is_slot() => queue.push_back(value),
+                    _ => {}
+                }
+            }
+        }
+        Ok((out, false))
+    }
+
+    /// Slots that may hold `func`, directly or through other slots.
+    fn holders(&self, func: i64) -> Result<Vec<i64>> {
+        let mut seen = HashSet::from([func]);
+        let mut queue = VecDeque::from([func]);
+        let mut out = Vec::new();
+        while let Some(v) = queue.pop_front() {
+            for (slot, _, _) in self.edges(v, EdgeKind::Holds, true)? {
+                if seen.insert(slot) && out.len() < MAX_ITEMS {
+                    out.push(slot);
+                    queue.push_back(slot);
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub fn neighborhood(&self, id: i64) -> Result<Option<Neighborhood>> {
+        let Some(symbol) = self.sym(id)? else {
+            return Ok(None);
+        };
+        let mut n = Neighborhood {
+            symbol,
+            members: Vec::new(),
+            incoming: Vec::new(),
+            outgoing: Vec::new(),
+        };
+        match n.symbol.kind {
+            Kind::Function => self.function(id, &mut n)?,
+            Kind::Struct | Kind::Union => self.record(id, &mut n)?,
+            Kind::Enum => self.enumeration(id, &mut n)?,
+            Kind::Typedef => {
+                n.incoming
+                    .push(self.plain("users", "Used by", id, EdgeKind::Type, true)?);
+                n.outgoing
+                    .push(self.plain("aliases", "Alias of", id, EdgeKind::Type, false)?);
+            }
+            Kind::Macro => {
+                n.incoming
+                    .push(self.plain("expanded", "Expanded in", id, EdgeKind::Use, true)?)
+            }
+            Kind::File => self.file(id, &mut n)?,
+            _ => self.slot(id, &mut n)?,
+        }
+        n.incoming.retain(|g| !g.items.is_empty());
+        n.outgoing.retain(|g| !g.items.is_empty());
+        Ok(Some(n))
+    }
+
+    fn plain(
+        &self,
+        key: &'static str,
+        title: &'static str,
+        id: i64,
+        kind: EdgeKind,
+        incoming: bool,
+    ) -> Result<Group> {
+        let edges = self.edges(id, kind, incoming)?;
+        let syms = self.syms(edges.iter().map(|e| e.0))?;
+        let mut items: Vec<Item> = edges
+            .into_iter()
+            .filter_map(|(other, roles, count)| Some(item(syms.get(&other)?.clone(), count, roles)))
+            .collect();
+        sort_items(&mut items);
+        items.truncate(MAX_ITEMS);
+        Ok(Group { key, title, items })
+    }
+
+    fn function(&self, id: i64, n: &mut Neighborhood) -> Result<()> {
+        n.incoming
+            .push(self.plain("callers", "Called by", id, EdgeKind::Call, true)?);
+
+        let mut indirect = Vec::new();
+        for slot in self.holders(id)? {
+            let Some(slot_sym) = self.sym(slot)? else {
+                continue;
+            };
+            let edges = self.edges(slot, EdgeKind::CallVia, true)?;
+            for (caller, roles, count) in edges {
+                if let Some(s) = self.sym(caller)? {
+                    let mut it = item(s, count, roles);
+                    it.via = Some(slot_sym.clone());
+                    indirect.push(it);
+                }
+            }
+        }
+        sort_items(&mut indirect);
+        n.incoming.push(Group {
+            key: "indirect_callers",
+            title: "Called through a pointer by",
+            items: indirect,
+        });
+
+        let mut stored = self.plain("stored", "Stored in", id, EdgeKind::Holds, true)?;
+        stored
+            .items
+            .retain(|i| i.sym.kind == Kind::Field || i.sym.kind == Kind::Global);
+        n.incoming.push(stored);
+
+        let mut taken = self.plain("address", "Address taken in", id, EdgeKind::Use, true)?;
+        taken.items.retain(|i| i.roles & role::ADDR != 0);
+        n.incoming.push(taken);
+
+        n.outgoing
+            .push(self.plain("callees", "Calls", id, EdgeKind::Call, false)?);
+
+        let mut via = Vec::new();
+        for (slot, roles, count) in self.edges(id, EdgeKind::CallVia, false)? {
+            let Some(s) = self.sym(slot)? else { continue };
+            let (targets, truncated) = self.targets(slot)?;
+            let syms = self.syms(targets.iter().copied())?;
+            let mut it = item(s, count, roles);
+            it.children = targets
+                .into_iter()
+                .filter_map(|t| Some(item(syms.get(&t)?.clone(), 1, 0)))
+                .collect();
+            sort_items(&mut it.children);
+            it.truncated = truncated;
+            via.push(it);
+        }
+        sort_items(&mut via);
+        n.outgoing.push(Group {
+            key: "indirect_callees",
+            title: "Calls through pointers",
+            items: via,
+        });
+
+        self.uses(id, n)
+    }
+
+    /// What a function or global touches: struct fields grouped under their
+    /// struct, other globals, macros, enum constants grouped under the enum.
+    fn uses(&self, id: i64, n: &mut Neighborhood) -> Result<()> {
+        let mut records: BTreeMap<i64, Item> = BTreeMap::new();
+        let mut globals = Vec::new();
+        let mut macros = Vec::new();
+        let mut functions = Vec::new();
+
+        for (dst, _, count) in self.edges(id, EdgeKind::Type, false)? {
+            if let Some(s) = self.sym(dst)? {
+                records.entry(dst).or_insert_with(|| item(s, 0, 0)).n += count;
+            }
+        }
+        for (dst, roles, count) in self.edges(id, EdgeKind::Use, false)? {
+            let Some(s) = self.sym(dst)? else { continue };
+            match s.kind {
+                Kind::Field | Kind::Enumerator => {
+                    let Some(parent) = self.parent_of(dst)? else {
+                        continue;
+                    };
+                    let Some(p) = self.sym(parent)? else { continue };
+                    let entry = records.entry(parent).or_insert_with(|| item(p, 0, 0));
+                    entry.n += count;
+                    entry.roles |= roles;
+                    entry.children.push(item(s, count, roles));
+                }
+                Kind::Global => globals.push(item(s, count, roles)),
+                Kind::Macro => macros.push(item(s, count, roles)),
+                Kind::Function if roles & role::ADDR != 0 => functions.push(item(s, count, roles)),
+                _ => {}
+            }
+        }
+        let mut records: Vec<Item> = records.into_values().collect();
+        for r in &mut records {
+            sort_items(&mut r.children);
+        }
+        sort_items(&mut records);
+        sort_items(&mut globals);
+        sort_items(&mut macros);
+        sort_items(&mut functions);
+        n.outgoing.push(Group {
+            key: "types",
+            title: "Types and fields",
+            items: records,
+        });
+        n.outgoing.push(Group {
+            key: "globals",
+            title: "Globals",
+            items: globals,
+        });
+        n.outgoing.push(Group {
+            key: "references",
+            title: "Refers to",
+            items: functions,
+        });
+        n.outgoing.push(Group {
+            key: "macros",
+            title: "Macros",
+            items: macros,
+        });
+        Ok(())
+    }
+
+    fn parent_of(&self, id: i64) -> Result<Option<i64>> {
+        Ok(self
+            .conn
+            .prepare_cached("SELECT parent FROM symbols WHERE id = ?1")?
+            .query_row([id], |r| r.get::<_, Option<i64>>(0))
+            .optional()?
+            .flatten())
+    }
+
+    fn children_of(&self, id: i64) -> Result<Vec<i64>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT id FROM symbols WHERE parent = ?1 AND kind IN (?2, ?3) ORDER BY line, col",
+        )?;
+        let rows = st.query_map(
+            params![id, Kind::Field as u8, Kind::Enumerator as u8],
+            |r| r.get(0),
+        )?;
+        rows.collect()
+    }
+
+    fn record(&self, id: i64, n: &mut Neighborhood) -> Result<()> {
+        let fields = self.children_of(id)?;
+        let mut users: BTreeMap<i64, Item> = BTreeMap::new();
+        let mut pointers = Vec::new();
+        for &f in &fields {
+            let Some(fs) = self.sym(f)? else { continue };
+            let mut member = item(fs.clone(), 0, 0);
+            for (user, roles, count) in self.edges(f, EdgeKind::Use, true)? {
+                let Some(us) = self.sym(user)? else { continue };
+                let entry = users.entry(user).or_insert_with(|| item(us, 0, 0));
+                entry.n += count;
+                entry.roles |= roles;
+                entry.children.push(item(fs.clone(), count, roles));
+                member.n += count;
+            }
+            let (targets, truncated) = self.targets(f)?;
+            if !targets.is_empty() {
+                let syms = self.syms(targets.iter().copied())?;
+                let mut p = item(fs.clone(), targets.len() as i64, 0);
+                p.children = targets
+                    .into_iter()
+                    .filter_map(|t| Some(item(syms.get(&t)?.clone(), 1, 0)))
+                    .collect();
+                sort_items(&mut p.children);
+                p.truncated = truncated;
+                pointers.push(p);
+            }
+            n.members.push(member);
+        }
+        for (user, _, count) in self.edges(id, EdgeKind::Type, true)? {
+            let Some(us) = self.sym(user)? else { continue };
+            users.entry(user).or_insert_with(|| item(us, 0, 0)).n += count;
+        }
+        let (aliases, users): (Vec<Item>, Vec<Item>) = users
+            .into_values()
+            .partition(|i| i.sym.kind == Kind::Typedef);
+        let mut users = users;
+        sort_items(&mut users);
+        users.truncate(MAX_ITEMS);
+        n.incoming.push(Group {
+            key: "users",
+            title: "Used by",
+            items: users,
+        });
+        n.incoming.push(Group {
+            key: "aliases",
+            title: "Typedefs",
+            items: aliases,
+        });
+        n.outgoing.push(Group {
+            key: "implementations",
+            title: "Function pointers",
+            items: pointers,
+        });
+        n.outgoing
+            .push(self.plain("contains", "Refers to types", id, EdgeKind::Type, false)?);
+        Ok(())
+    }
+
+    fn enumeration(&self, id: i64, n: &mut Neighborhood) -> Result<()> {
+        let mut users: BTreeMap<i64, Item> = BTreeMap::new();
+        for c in self.children_of(id)? {
+            let Some(cs) = self.sym(c)? else { continue };
+            let mut member = item(cs.clone(), 0, 0);
+            for (user, roles, count) in self.edges(c, EdgeKind::Use, true)? {
+                let Some(us) = self.sym(user)? else { continue };
+                let entry = users.entry(user).or_insert_with(|| item(us, 0, 0));
+                entry.n += count;
+                entry.children.push(item(cs.clone(), count, roles));
+                member.n += count;
+            }
+            n.members.push(member);
+        }
+        let mut users: Vec<Item> = users.into_values().collect();
+        sort_items(&mut users);
+        n.incoming.push(Group {
+            key: "users",
+            title: "Used by",
+            items: users,
+        });
+        n.incoming
+            .push(self.plain("typed", "Declared as type by", id, EdgeKind::Type, true)?);
+        Ok(())
+    }
+
+    fn slot(&self, id: i64, n: &mut Neighborhood) -> Result<()> {
+        n.incoming
+            .push(self.plain("callers", "Called through by", id, EdgeKind::CallVia, true)?);
+        n.incoming
+            .push(self.plain("users", "Used by", id, EdgeKind::Use, true)?);
+
+        let (targets, truncated) = self.targets(id)?;
+        let syms = self.syms(targets.iter().copied())?;
+        let mut items: Vec<Item> = targets
+            .into_iter()
+            .filter_map(|t| Some(item(syms.get(&t)?.clone(), 1, 0)))
+            .collect();
+        sort_items(&mut items);
+        if truncated {
+            if let Some(last) = items.last_mut() {
+                last.truncated = true;
+            }
+        }
+        n.outgoing.push(Group {
+            key: "targets",
+            title: "May point to",
+            items,
+        });
+        if n.symbol.kind == Kind::Global {
+            self.uses(id, n)?;
+        }
+        Ok(())
+    }
+
+    fn file(&self, id: i64, n: &mut Neighborhood) -> Result<()> {
+        let file: Option<i64> = self
+            .conn
+            .query_row("SELECT file FROM symbols WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?
+            .flatten();
+        if let Some(file) = file {
+            let mut st = self.conn.prepare_cached(
+                "SELECT id FROM symbols WHERE file = ?1 AND parent IS NULL AND kind IN (?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                 ORDER BY line",
+            )?;
+            let ids: Vec<i64> = st
+                .query_map(
+                    params![
+                        file,
+                        Kind::Function as u8,
+                        Kind::Struct as u8,
+                        Kind::Union as u8,
+                        Kind::Enum as u8,
+                        Kind::Typedef as u8,
+                        Kind::Global as u8,
+                        Kind::Macro as u8
+                    ],
+                    |r| r.get(0),
+                )?
+                .collect::<Result<_>>()?;
+            let syms = self.syms(ids.iter().copied())?;
+            n.members = ids
+                .into_iter()
+                .filter_map(|i| syms.get(&i).cloned())
+                .filter(|s| !s.name.is_empty())
+                .map(|s| item(s, 0, 0))
+                .collect();
+        }
+        n.incoming
+            .push(self.plain("included_by", "Included by", id, EdgeKind::Include, true)?);
+        n.outgoing
+            .push(self.plain("includes", "Includes", id, EdgeKind::Include, false)?);
+        Ok(())
+    }
+
+    /// Where an edge happens in the source. `dst` may be a struct, in which
+    /// case uses of any of its fields count.
+    pub fn sites(&self, src: i64, dst: i64, holds: bool) -> Result<Vec<Site>> {
+        let mut rows: Vec<(i64, i64, i64, i64)> = Vec::new();
+        if holds {
+            let mut st = self.conn.prepare_cached(
+                "SELECT file, line, start, 0 FROM assigns WHERE slot = ?1 AND value = ?2 ORDER BY file, start LIMIT 500",
+            )?;
+            for r in st.query_map([src, dst], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })? {
+                rows.push(r?);
+            }
+        } else {
+            let mut targets = vec![dst];
+            if matches!(
+                self.kind_of(dst)?,
+                Some(Kind::Struct | Kind::Union | Kind::Enum)
+            ) {
+                targets.extend(self.children_of(dst)?);
+            }
+            let mut st = self.conn.prepare_cached(
+                "SELECT file, line, start, len FROM occurrences WHERE symbol = ?1 AND container = ?2 LIMIT 500",
+            )?;
+            for t in targets {
+                for r in st.query_map([t, src], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                })? {
+                    rows.push(r?);
+                }
+            }
+        }
+        rows.sort_unstable();
+        rows.dedup();
+
+        let mut texts: HashMap<i64, (String, Vec<u8>)> = HashMap::new();
+        let mut out = Vec::new();
+        for (file, line, start, len) in rows {
+            if !texts.contains_key(&file) {
+                let path: String =
+                    self.conn
+                        .query_row("SELECT path FROM files WHERE id = ?1", [file], |r| r.get(0))?;
+                let bytes = std::fs::read(&path).unwrap_or_default();
+                texts.insert(file, (path, bytes));
+            }
+            let (path, bytes) = &texts[&file];
+            out.push(Site {
+                file,
+                path: self.relative(path),
+                line,
+                start,
+                len,
+                text: line_at(bytes, start as usize),
+            });
+        }
+        Ok(out)
+    }
+}
+
+fn item(sym: Sym, n: i64, roles: u16) -> Item {
+    Item {
+        sym,
+        n,
+        roles,
+        via: None,
+        children: Vec::new(),
+        truncated: false,
+    }
+}
+
+fn sort_items(items: &mut [Item]) {
+    items.sort_by(|a, b| {
+        a.sym
+            .name
+            .cmp(&b.sym.name)
+            .then_with(|| a.sym.path.cmp(&b.sym.path))
+    });
+}
+
+fn line_at(text: &[u8], at: usize) -> String {
+    let at = at.min(text.len());
+    let start = text[..at]
+        .iter()
+        .rposition(|&b| b == b'\n')
+        .map_or(0, |p| p + 1);
+    let end = text[at..]
+        .iter()
+        .position(|&b| b == b'\n')
+        .map_or(text.len(), |p| at + p);
+    String::from_utf8_lossy(&text[start..end])
+        .trim_end()
+        .to_string()
+}

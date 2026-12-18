@@ -182,10 +182,13 @@ fn api(
 #[derive(Serialize)]
 struct FileView {
     id: i64,
+    /// The file's own symbol, for showing what it defines and includes.
+    symbol: Option<i64>,
     path: String,
     text: String,
     stale: bool,
-    /// Flattened (start, len, symbol, role) quadruples.
+    /// Flattened (start, len, symbol, role) quadruples, in UTF-16 units of
+    /// `text` so the browser can slice without decoding.
     refs: Vec<i64>,
     symbols: HashMap<i64, (String, Kind)>,
 }
@@ -223,9 +226,11 @@ fn file(app: &App, conn: &Connection, id: i64) -> rusqlite::Result<Option<Value>
             r.get::<_, i64>(3)?,
         ))
     })?;
+    let units = Utf16Offsets::new(&bytes);
     for r in rows {
         let (start, len, sym, role) = r?;
-        refs.extend([start, len, sym, role]);
+        let (a, b) = (units.at(start as usize), units.at((start + len) as usize));
+        refs.extend([a as i64, (b - a) as i64, sym, role]);
         ids.push(sym);
     }
     ids.sort_unstable();
@@ -239,8 +244,16 @@ fn file(app: &App, conn: &Connection, id: i64) -> rusqlite::Result<Option<Value>
             symbols.insert(sym, (name, Kind::from_u8(kind)));
         }
     }
+    let symbol = conn
+        .query_row(
+            "SELECT id FROM symbols WHERE file = ?1 AND kind = ?2",
+            params![id, Kind::File as u8],
+            |r| r.get(0),
+        )
+        .ok();
     let view = FileView {
         id,
+        symbol,
         path: relative(&app.root, &path),
         text: String::from_utf8_lossy(&bytes).into_owned(),
         stale,
@@ -250,10 +263,48 @@ fn file(app: &App, conn: &Connection, id: i64) -> rusqlite::Result<Option<Value>
     Ok(serde_json::to_value(view).ok())
 }
 
+/// Byte offset to UTF-16 offset in the lossily decoded text. Most C is plain
+/// ASCII, where the two agree and no table is built.
+struct Utf16Offsets(Option<Vec<u32>>);
+
+impl Utf16Offsets {
+    fn new(bytes: &[u8]) -> Utf16Offsets {
+        if bytes.is_ascii() {
+            return Utf16Offsets(None);
+        }
+        let mut map = Vec::with_capacity(bytes.len() + 1);
+        let mut units = 0u32;
+        for chunk in bytes.utf8_chunks() {
+            for c in chunk.valid().chars() {
+                for _ in 0..c.len_utf8() {
+                    map.push(units);
+                }
+                units += c.len_utf16() as u32;
+            }
+            if !chunk.invalid().is_empty() {
+                // from_utf8_lossy turns each invalid run into one U+FFFD.
+                for _ in chunk.invalid() {
+                    map.push(units);
+                }
+                units += 1;
+            }
+        }
+        map.push(units);
+        Utf16Offsets(Some(map))
+    }
+
+    fn at(&self, byte: usize) -> usize {
+        match &self.0 {
+            None => byte,
+            Some(map) => map.get(byte).copied().unwrap_or(*map.last().unwrap()) as usize,
+        }
+    }
+}
+
 fn tree(app: &App, conn: &Connection) -> rusqlite::Result<Value> {
     let mut st = conn.prepare(
         "SELECT s.id, f.path FROM symbols s JOIN files f ON f.id = s.file
-         WHERE s.kind = ?1 AND f.owner IS NOT NULL ORDER BY f.path",
+         WHERE s.kind = ?1 AND f.shared IS NOT NULL ORDER BY f.path",
     )?;
     let rows = st.query_map([Kind::File as u8], |r| {
         Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))

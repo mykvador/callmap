@@ -1,1 +1,50 @@
-<!doctype html><title>callmap</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>callmap</title>
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/plex-mono-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/plex-sans-400.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="js/main.js"></script>
+</head>
+<body>
+<div class="app">
+  <header class="top">
+    <a class="brand" href="#/" title="Project overview"><b>callmap</b><span id="project"></span></a>
+    <div class="search" role="search">
+      <input id="q" type="search" placeholder="Find a function, struct or macro" autocomplete="off"
+        spellcheck="false" aria-label="Find a symbol" role="combobox" aria-expanded="false"
+        aria-controls="results" aria-autocomplete="list">
+      <kbd>/</kbd>
+      <ul id="results" class="results" role="listbox" hidden></ul>
+    </div>
+  </header>
+  <nav class="trail" id="trail" aria-label="Trail"></nav>
+  <div class="tabs" id="tabs" role="tablist">
+    <button role="tab" data-show="map" aria-selected="true">Map</button>
+    <button role="tab" data-show="code" aria-selected="false">Code</button>
+    <button role="tab" data-show="files" aria-selected="false">Files</button>
+  </div>
+  <main class="panes" id="panes" data-show="map">
+    <section class="map" id="map" aria-label="Call map"></section>
+    <div class="split" id="split" role="separator" tabindex="0" aria-label="Resize the code pane"></div>
+    <section class="code" aria-label="Source">
+      <div class="code-head">
+        <div class="panetabs" role="tablist">
+          <button role="tab" data-pane="code" aria-selected="true">Code</button>
+          <button role="tab" data-pane="files" aria-selected="false">Files</button>
+        </div>
+        <button class="path" id="path"></button>
+      </div>
+      <p class="stale" id="stale" hidden>This file changed after it was indexed, so marks may be off. Run callmap index to refresh.</p>
+      <div class="sites" id="sites" hidden></div>
+      <div class="lines" id="lines"></div>
+      <div class="files" id="files" hidden></div>
+    </section>
+  </main>
+</div>
+</body>
+</html>

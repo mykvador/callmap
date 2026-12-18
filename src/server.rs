@@ -307,7 +307,11 @@ fn tree(app: &App, conn: &Connection) -> rusqlite::Result<Value> {
          WHERE s.kind = ?1 AND f.shared IS NOT NULL ORDER BY f.path",
     )?;
     let rows = st.query_map([Kind::File as u8], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, String>(2)?,
+        ))
     })?;
     let mut out = Vec::new();
     for r in rows {

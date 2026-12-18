@@ -80,7 +80,11 @@ pub fn guess(root: &Path) -> Vec<Unit> {
         "-fno-builtin".to_string(),
         format!("-I{}", root.display()),
     ];
-    args.extend(header_dirs.iter().map(|d| format!("-iquote{}", d.display())));
+    args.extend(
+        header_dirs
+            .iter()
+            .map(|d| format!("-iquote{}", d.display())),
+    );
     args.extend(defaults());
     sources
         .into_iter()

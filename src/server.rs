@@ -303,16 +303,16 @@ impl Utf16Offsets {
 
 fn tree(app: &App, conn: &Connection) -> rusqlite::Result<Value> {
     let mut st = conn.prepare(
-        "SELECT s.id, f.path FROM symbols s JOIN files f ON f.id = s.file
+        "SELECT f.id, s.id, f.path FROM symbols s JOIN files f ON f.id = s.file
          WHERE s.kind = ?1 AND f.shared IS NOT NULL ORDER BY f.path",
     )?;
     let rows = st.query_map([Kind::File as u8], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, String>(2)?))
     })?;
     let mut out = Vec::new();
     for r in rows {
-        let (id, path) = r?;
-        out.push(json!([id, relative(&app.root, &path)]));
+        let (file, symbol, path) = r?;
+        out.push(json!([file, symbol, relative(&app.root, &path)]));
     }
     Ok(Value::Array(out))
 }

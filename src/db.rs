@@ -8,7 +8,7 @@ use crate::model::{EdgeKind, Kind, flag};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -46,6 +46,7 @@ CREATE TABLE IF NOT EXISTS symbols (
 );
 CREATE INDEX IF NOT EXISTS symbols_parent ON symbols (parent);
 CREATE INDEX IF NOT EXISTS symbols_file ON symbols (file);
+CREATE INDEX IF NOT EXISTS symbols_name ON symbols (name);
 CREATE TABLE IF NOT EXISTS occurrences (
     unit INTEGER NOT NULL,
     file INTEGER NOT NULL,

@@ -64,6 +64,7 @@ function edgeOf(group, incoming, center, item, parent) {
     case "targets":
       return { src: center.id, dst: id, holds: true };
     case "implementations":
+    case "mentions":
       return null;
     default:
       return incoming ? { src: id, dst: center.id, holds: false } : { src: center.id, dst: id, holds: false };

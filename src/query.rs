@@ -247,7 +247,8 @@ impl<'a> Query<'a> {
             }
             Kind::Macro => {
                 n.incoming
-                    .push(self.plain("expanded", "Expanded in", id, EdgeKind::Use, true)?)
+                    .push(self.plain("expanded", "Expanded in", id, EdgeKind::Use, true)?);
+                n.outgoing.push(self.mentions(&n.symbol)?);
             }
             Kind::File => self.file(id, &mut n)?,
             _ => self.slot(id, &mut n)?,
@@ -275,6 +276,75 @@ impl<'a> Query<'a> {
         Ok(Group::new(key, title, items))
     }
 
+    /// What a macro's body names. Clang records nothing inside a definition,
+    /// only where it was expanded, so a wrapper like `#define kmalloc(...)
+    /// alloc_hooks(kmalloc_noprof(__VA_ARGS__))` would otherwise be a dead end.
+    /// The body is read back from disk and its identifiers matched by name.
+    fn mentions(&self, mac: &Sym) -> Result<Group> {
+        let (Some(file), Some(path), Some(line)) = (mac.file, &mac.path, mac.line) else {
+            return Ok(Group::new("mentions", "Mentions", Vec::new()));
+        };
+        let text = std::fs::read(self.root.join(path)).unwrap_or_default();
+        let names = macro_body_names(&text, line as usize, &mac.name);
+        let mut st = self.conn.prepare_cached(
+            "SELECT id, flags, file FROM symbols
+             WHERE name = ?1 AND kind IN (?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+        )?;
+        let mut ids = Vec::new();
+        for name in &names {
+            let rows = st.query_map(
+                params![
+                    name,
+                    Kind::Function as u8,
+                    Kind::Macro as u8,
+                    Kind::Global as u8,
+                    Kind::Typedef as u8,
+                    Kind::Struct as u8,
+                    Kind::Union as u8,
+                    Kind::Enum as u8,
+                    Kind::Enumerator as u8
+                ],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, u8>(1)?,
+                        r.get::<_, Option<i64>>(2)?,
+                    ))
+                },
+            )?;
+            let mut found = Vec::new();
+            for row in rows {
+                let (id, flags, at) = row?;
+                // A static function elsewhere is not the one this macro can see.
+                if id != mac.id && (flags & flag::STATIC == 0 || at == Some(file)) {
+                    found.push(id);
+                }
+            }
+            if found.len() > 1 {
+                // Same name in several places, often a userspace copy under
+                // tools/ or scripts/: keep the ones nearest to the macro.
+                let syms = self.syms(found.iter().copied())?;
+                let near = |id: &i64| {
+                    let theirs = syms.get(id).and_then(|s| s.path.as_deref()).unwrap_or("");
+                    Path::new(path)
+                        .components()
+                        .zip(Path::new(theirs).components())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                };
+                let best = found.iter().map(near).max().unwrap_or(0);
+                found.retain(|id| near(id) == best);
+            }
+            ids.extend(found);
+        }
+        let syms = self.syms(ids.iter().copied())?;
+        let items = ids
+            .into_iter()
+            .filter_map(|id| Some(item(syms.get(&id)?.clone(), 1, 0)))
+            .collect();
+        Ok(Group::new("mentions", "Mentions", items))
+    }
+
     fn function(&self, id: i64, n: &mut Neighborhood) -> Result<()> {
         n.incoming
             .push(self.plain("callers", "Called by", id, EdgeKind::Call, true)?);
@@ -294,7 +364,11 @@ impl<'a> Query<'a> {
             }
         }
         sort_items(&mut indirect);
-        n.incoming.push(Group::new("indirect_callers", "Called through a pointer by", indirect));
+        n.incoming.push(Group::new(
+            "indirect_callers",
+            "Called through a pointer by",
+            indirect,
+        ));
 
         let mut stored = self.plain("stored", "Stored in", id, EdgeKind::Holds, true)?;
         stored
@@ -317,7 +391,11 @@ impl<'a> Query<'a> {
             via.push(it);
         }
         sort_items(&mut via);
-        n.outgoing.push(Group::new("indirect_callees", "Calls through pointers", via));
+        n.outgoing.push(Group::new(
+            "indirect_callees",
+            "Calls through pointers",
+            via,
+        ));
 
         self.uses(id, n)
     }
@@ -364,9 +442,11 @@ impl<'a> Query<'a> {
         sort_items(&mut globals);
         sort_items(&mut macros);
         sort_items(&mut functions);
-        n.outgoing.push(Group::new("types", "Types and fields", records));
+        n.outgoing
+            .push(Group::new("types", "Types and fields", records));
         n.outgoing.push(Group::new("globals", "Globals", globals));
-        n.outgoing.push(Group::new("references", "Refers to", functions));
+        n.outgoing
+            .push(Group::new("references", "Refers to", functions));
         n.outgoing.push(Group::new("macros", "Macros", macros));
         Ok(())
     }
@@ -374,7 +454,9 @@ impl<'a> Query<'a> {
     /// One entry per type as people say it: `typedef struct client {...} client`
     /// is just `client`.
     fn type_key(&self, id: i64) -> Result<i64> {
-        let Some(s) = self.sym(id)? else { return Ok(id) };
+        let Some(s) = self.sym(id)? else {
+            return Ok(id);
+        };
         if s.kind != Kind::Typedef {
             return Ok(id);
         }
@@ -458,7 +540,8 @@ impl<'a> Query<'a> {
         sort_items(&mut users);
         n.incoming.push(Group::new("users", "Used by", users));
         n.incoming.push(Group::new("aliases", "Typedefs", aliases));
-        n.outgoing.push(Group::new("implementations", "Function pointers", pointers));
+        n.outgoing
+            .push(Group::new("implementations", "Function pointers", pointers));
         n.outgoing
             .push(self.plain("contains", "Refers to types", id, EdgeKind::Type, false)?);
         Ok(())
@@ -493,7 +576,8 @@ impl<'a> Query<'a> {
             .push(self.plain("users", "Used by", id, EdgeKind::Use, true)?);
 
         let items = self.target_items(id)?;
-        n.outgoing.push(Group::new("targets", "May point to", items));
+        n.outgoing
+            .push(Group::new("targets", "May point to", items));
         if n.symbol.kind == Kind::Global {
             self.uses(id, n)?;
         }
@@ -629,6 +713,148 @@ fn sort_items(items: &mut [Item]) {
     });
 }
 
+/// The identifiers in the body of the `#define` on `line` (1-based), in the
+/// order they first appear, without the macro's own name, its parameters and
+/// anything inside comments or literals.
+fn macro_body_names(text: &[u8], line: usize, own: &str) -> Vec<String> {
+    let mut start = 0;
+    for _ in 1..line {
+        match text[start..].iter().position(|&b| b == b'\n') {
+            Some(p) => start += p + 1,
+            None => return Vec::new(),
+        }
+    }
+    let mut end = start;
+    while end < text.len() {
+        match text[end..].iter().position(|&b| b == b'\n') {
+            Some(p) => {
+                let nl = end + p;
+                let cont = text[..nl].trim_ascii_end().ends_with(b"\\");
+                end = nl + 1;
+                if !cont {
+                    break;
+                }
+            }
+            None => end = text.len(),
+        }
+    }
+    let src = &text[start..end];
+
+    let mut words: Vec<(usize, &[u8])> = Vec::new();
+    let mut i = 0;
+    while i < src.len() {
+        let c = src[i];
+        if c == b'/' && src.get(i + 1) == Some(&b'*') {
+            i = find(src, i + 2, b"*/").map_or(src.len(), |p| p + 2);
+        } else if c == b'/' && src.get(i + 1) == Some(&b'/') {
+            i = src[i..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(src.len(), |p| i + p);
+        } else if c == b'"' || c == b'\'' {
+            i += 1;
+            while i < src.len() && src[i] != c && src[i] != b'\n' {
+                i += if src[i] == b'\\' { 2 } else { 1 };
+            }
+            i += 1;
+        } else if c.is_ascii_digit() {
+            while i < src.len()
+                && (src[i].is_ascii_alphanumeric() || src[i] == b'.' || src[i] == b'_')
+            {
+                i += 1;
+            }
+        } else if c.is_ascii_alphabetic() || c == b'_' {
+            let from = i;
+            while i < src.len() && (src[i].is_ascii_alphanumeric() || src[i] == b'_') {
+                i += 1;
+            }
+            words.push((from, &src[from..i]));
+        } else {
+            i += 1;
+        }
+    }
+
+    // `#`, `define`, the name, then a parameter list only if it touches the name.
+    let Some(at) = words.iter().position(|&(_, w)| w == b"define") else {
+        return Vec::new();
+    };
+    let Some(&(name_at, name)) = words.get(at + 1) else {
+        return Vec::new();
+    };
+    let mut body = at + 2;
+    let mut params: HashSet<&[u8]> = HashSet::new();
+    if src.get(name_at + name.len()) == Some(&b'(') {
+        let close = src[name_at..]
+            .iter()
+            .position(|&b| b == b')')
+            .map_or(src.len(), |p| name_at + p);
+        while let Some(&(pos, w)) = words.get(body) {
+            if pos > close {
+                break;
+            }
+            params.insert(w);
+            body += 1;
+        }
+    }
+    let mut seen = HashSet::new();
+    words[body..]
+        .iter()
+        .map(|&(_, w)| w)
+        .filter(|w| !params.contains(w) && *w != own.as_bytes() && *w != b"__VA_ARGS__")
+        .filter(|w| !C_KEYWORDS.contains(&std::str::from_utf8(w).unwrap_or("")))
+        .filter_map(|w| std::str::from_utf8(w).ok())
+        .filter(|w| seen.insert(*w))
+        .map(str::to_owned)
+        .collect()
+}
+
+fn find(hay: &[u8], from: usize, needle: &[u8]) -> Option<usize> {
+    hay.get(from..)?
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|p| from + p)
+}
+
+const C_KEYWORDS: &[&str] = &[
+    "auto",
+    "break",
+    "case",
+    "char",
+    "const",
+    "continue",
+    "default",
+    "do",
+    "double",
+    "else",
+    "enum",
+    "extern",
+    "float",
+    "for",
+    "goto",
+    "if",
+    "inline",
+    "int",
+    "long",
+    "register",
+    "restrict",
+    "return",
+    "short",
+    "signed",
+    "sizeof",
+    "static",
+    "struct",
+    "switch",
+    "typedef",
+    "union",
+    "unsigned",
+    "void",
+    "volatile",
+    "while",
+    "typeof",
+    "__typeof__",
+    "defined",
+];
+
 fn line_at(text: &[u8], at: usize) -> String {
     let at = at.min(text.len());
     let start = text[..at]
@@ -642,4 +868,24 @@ fn line_at(text: &[u8], at: usize) -> String {
     String::from_utf8_lossy(&text[start..end])
         .trim_end()
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::macro_body_names;
+
+    #[test]
+    fn reads_names_out_of_a_macro_body() {
+        let src = b"int x;\n#define kmalloc(size, flags) \\\n\talloc_hooks(kmalloc_noprof(size, flags)) /* see slab.h */\nint y;\n";
+        assert_eq!(
+            macro_body_names(src, 2, "kmalloc"),
+            ["alloc_hooks", "kmalloc_noprof"]
+        );
+
+        let src = b"#define CHECK (x) do { if (!(x)) panic(\"bad %s\", #x); } while (0)\n";
+        assert_eq!(macro_body_names(src, 1, "CHECK"), ["x", "panic"]);
+
+        let src = b"#  define current get_current()\n";
+        assert_eq!(macro_body_names(src, 1, "current"), ["get_current"]);
+    }
 }

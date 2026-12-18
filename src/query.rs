@@ -44,8 +44,9 @@ pub struct Item {
     /// Possible targets behind a pointer, or the fields of a struct that were touched.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Item>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub truncated: bool,
+    /// Children left out to keep the graph readable.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more: usize,
 }
 
 #[derive(Serialize)]
@@ -53,6 +54,25 @@ pub struct Group {
     pub key: &'static str,
     pub title: &'static str,
     pub items: Vec<Item>,
+    #[serde(skip_serializing_if = "is_zero")]
+    pub more: usize,
+}
+
+impl Group {
+    fn new(key: &'static str, title: &'static str, mut items: Vec<Item>) -> Group {
+        let more = items.len().saturating_sub(MAX_ITEMS);
+        items.truncate(MAX_ITEMS);
+        Group {
+            key,
+            title,
+            items,
+            more,
+        }
+    }
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
 }
 
 #[derive(Serialize)]
@@ -154,7 +174,7 @@ impl<'a> Query<'a> {
 
     /// Functions a pointer slot may end up holding, following assignments
     /// between slots (a field set from a parameter set from an argument...).
-    pub fn targets(&self, slot: i64) -> Result<(Vec<i64>, bool)> {
+    pub fn targets(&self, slot: i64) -> Result<Vec<i64>> {
         let mut seen = HashSet::from([slot]);
         let mut queue = VecDeque::from([slot]);
         let mut out = Vec::new();
@@ -166,8 +186,8 @@ impl<'a> Query<'a> {
                 match self.kind_of(value)? {
                     Some(Kind::Function) => {
                         out.push(value);
-                        if out.len() >= MAX_TARGETS {
-                            return Ok((out, true));
+                        if out.len() >= MAX_ITEMS {
+                            return Ok(out);
                         }
                     }
                     Some(k) if k.is_slot() => queue.push_back(value),
@@ -175,7 +195,18 @@ impl<'a> Query<'a> {
                 }
             }
         }
-        Ok((out, false))
+        Ok(out)
+    }
+
+    fn target_items(&self, slot: i64) -> Result<Vec<Item>> {
+        let targets = self.targets(slot)?;
+        let syms = self.syms(targets.iter().copied())?;
+        let mut items: Vec<Item> = targets
+            .into_iter()
+            .filter_map(|t| Some(item(syms.get(&t)?.clone(), 1, 0)))
+            .collect();
+        sort_items(&mut items);
+        Ok(items)
     }
 
     /// Slots that may hold `func`, directly or through other slots.
@@ -241,8 +272,7 @@ impl<'a> Query<'a> {
             .filter_map(|(other, roles, count)| Some(item(syms.get(&other)?.clone(), count, roles)))
             .collect();
         sort_items(&mut items);
-        items.truncate(MAX_ITEMS);
-        Ok(Group { key, title, items })
+        Ok(Group::new(key, title, items))
     }
 
     fn function(&self, id: i64, n: &mut Neighborhood) -> Result<()> {
@@ -264,11 +294,7 @@ impl<'a> Query<'a> {
             }
         }
         sort_items(&mut indirect);
-        n.incoming.push(Group {
-            key: "indirect_callers",
-            title: "Called through a pointer by",
-            items: indirect,
-        });
+        n.incoming.push(Group::new("indirect_callers", "Called through a pointer by", indirect));
 
         let mut stored = self.plain("stored", "Stored in", id, EdgeKind::Holds, true)?;
         stored
@@ -286,23 +312,12 @@ impl<'a> Query<'a> {
         let mut via = Vec::new();
         for (slot, roles, count) in self.edges(id, EdgeKind::CallVia, false)? {
             let Some(s) = self.sym(slot)? else { continue };
-            let (targets, truncated) = self.targets(slot)?;
-            let syms = self.syms(targets.iter().copied())?;
             let mut it = item(s, count, roles);
-            it.children = targets
-                .into_iter()
-                .filter_map(|t| Some(item(syms.get(&t)?.clone(), 1, 0)))
-                .collect();
-            sort_items(&mut it.children);
-            it.truncated = truncated;
+            it.set_children(self.target_items(slot)?);
             via.push(it);
         }
         sort_items(&mut via);
-        n.outgoing.push(Group {
-            key: "indirect_callees",
-            title: "Calls through pointers",
-            items: via,
-        });
+        n.outgoing.push(Group::new("indirect_callees", "Calls through pointers", via));
 
         self.uses(id, n)
     }
@@ -316,6 +331,7 @@ impl<'a> Query<'a> {
         let mut functions = Vec::new();
 
         for (dst, _, count) in self.edges(id, EdgeKind::Type, false)? {
+            let dst = self.type_key(dst)?;
             if let Some(s) = self.sym(dst)? {
                 records.entry(dst).or_insert_with(|| item(s, 0, 0)).n += count;
             }
@@ -327,6 +343,7 @@ impl<'a> Query<'a> {
                     let Some(parent) = self.parent_of(dst)? else {
                         continue;
                     };
+                    let parent = self.type_key(parent)?;
                     let Some(p) = self.sym(parent)? else { continue };
                     let entry = records.entry(parent).or_insert_with(|| item(p, 0, 0));
                     entry.n += count;
@@ -347,27 +364,44 @@ impl<'a> Query<'a> {
         sort_items(&mut globals);
         sort_items(&mut macros);
         sort_items(&mut functions);
-        n.outgoing.push(Group {
-            key: "types",
-            title: "Types and fields",
-            items: records,
-        });
-        n.outgoing.push(Group {
-            key: "globals",
-            title: "Globals",
-            items: globals,
-        });
-        n.outgoing.push(Group {
-            key: "references",
-            title: "Refers to",
-            items: functions,
-        });
-        n.outgoing.push(Group {
-            key: "macros",
-            title: "Macros",
-            items: macros,
-        });
+        n.outgoing.push(Group::new("types", "Types and fields", records));
+        n.outgoing.push(Group::new("globals", "Globals", globals));
+        n.outgoing.push(Group::new("references", "Refers to", functions));
+        n.outgoing.push(Group::new("macros", "Macros", macros));
         Ok(())
+    }
+
+    /// One entry per type as people say it: `typedef struct client {...} client`
+    /// is just `client`.
+    fn type_key(&self, id: i64) -> Result<i64> {
+        let Some(s) = self.sym(id)? else { return Ok(id) };
+        if s.kind != Kind::Typedef {
+            return Ok(id);
+        }
+        let named = ["struct ", "union ", "enum "]
+            .iter()
+            .any(|p| s.ty.strip_prefix(p) == Some(s.name.as_str()));
+        if !named {
+            return Ok(id);
+        }
+        let record = self
+            .conn
+            .prepare_cached(
+                "SELECT id FROM symbols WHERE name = ?1 AND kind IN (?2, ?3, ?4)
+                 ORDER BY file IS ?5 DESC, file IS NULL LIMIT 1",
+            )?
+            .query_row(
+                params![
+                    s.name,
+                    Kind::Struct as u8,
+                    Kind::Union as u8,
+                    Kind::Enum as u8,
+                    s.file
+                ],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(record.unwrap_or(id))
     }
 
     fn parent_of(&self, id: i64) -> Result<Option<i64>> {
@@ -405,16 +439,10 @@ impl<'a> Query<'a> {
                 entry.children.push(item(fs.clone(), count, roles));
                 member.n += count;
             }
-            let (targets, truncated) = self.targets(f)?;
+            let targets = self.target_items(f)?;
             if !targets.is_empty() {
-                let syms = self.syms(targets.iter().copied())?;
                 let mut p = item(fs.clone(), targets.len() as i64, 0);
-                p.children = targets
-                    .into_iter()
-                    .filter_map(|t| Some(item(syms.get(&t)?.clone(), 1, 0)))
-                    .collect();
-                sort_items(&mut p.children);
-                p.truncated = truncated;
+                p.set_children(targets);
                 pointers.push(p);
             }
             n.members.push(member);
@@ -428,22 +456,9 @@ impl<'a> Query<'a> {
             .partition(|i| i.sym.kind == Kind::Typedef);
         let mut users = users;
         sort_items(&mut users);
-        users.truncate(MAX_ITEMS);
-        n.incoming.push(Group {
-            key: "users",
-            title: "Used by",
-            items: users,
-        });
-        n.incoming.push(Group {
-            key: "aliases",
-            title: "Typedefs",
-            items: aliases,
-        });
-        n.outgoing.push(Group {
-            key: "implementations",
-            title: "Function pointers",
-            items: pointers,
-        });
+        n.incoming.push(Group::new("users", "Used by", users));
+        n.incoming.push(Group::new("aliases", "Typedefs", aliases));
+        n.outgoing.push(Group::new("implementations", "Function pointers", pointers));
         n.outgoing
             .push(self.plain("contains", "Refers to types", id, EdgeKind::Type, false)?);
         Ok(())
@@ -465,11 +480,7 @@ impl<'a> Query<'a> {
         }
         let mut users: Vec<Item> = users.into_values().collect();
         sort_items(&mut users);
-        n.incoming.push(Group {
-            key: "users",
-            title: "Used by",
-            items: users,
-        });
+        n.incoming.push(Group::new("users", "Used by", users));
         n.incoming
             .push(self.plain("typed", "Declared as type by", id, EdgeKind::Type, true)?);
         Ok(())
@@ -481,23 +492,8 @@ impl<'a> Query<'a> {
         n.incoming
             .push(self.plain("users", "Used by", id, EdgeKind::Use, true)?);
 
-        let (targets, truncated) = self.targets(id)?;
-        let syms = self.syms(targets.iter().copied())?;
-        let mut items: Vec<Item> = targets
-            .into_iter()
-            .filter_map(|t| Some(item(syms.get(&t)?.clone(), 1, 0)))
-            .collect();
-        sort_items(&mut items);
-        if truncated {
-            if let Some(last) = items.last_mut() {
-                last.truncated = true;
-            }
-        }
-        n.outgoing.push(Group {
-            key: "targets",
-            title: "May point to",
-            items,
-        });
+        let items = self.target_items(id)?;
+        n.outgoing.push(Group::new("targets", "May point to", items));
         if n.symbol.kind == Kind::Global {
             self.uses(id, n)?;
         }
@@ -551,7 +547,7 @@ impl<'a> Query<'a> {
         let mut rows: Vec<(i64, i64, i64, i64)> = Vec::new();
         if holds {
             let mut st = self.conn.prepare_cached(
-                "SELECT file, line, start, 0 FROM assigns WHERE slot = ?1 AND value = ?2 ORDER BY file, start LIMIT 500",
+                "SELECT DISTINCT file, line, start, 0 FROM assigns WHERE slot = ?1 AND value = ?2 ORDER BY file, start LIMIT 500",
             )?;
             for r in st.query_map([src, dst], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
@@ -567,7 +563,7 @@ impl<'a> Query<'a> {
                 targets.extend(self.children_of(dst)?);
             }
             let mut st = self.conn.prepare_cached(
-                "SELECT file, line, start, len FROM occurrences WHERE symbol = ?1 AND container = ?2 LIMIT 500",
+                "SELECT DISTINCT file, line, start, len FROM occurrences WHERE symbol = ?1 AND container = ?2 ORDER BY file, start LIMIT 500",
             )?;
             for t in targets {
                 for r in st.query_map([t, src], |r| {
@@ -611,7 +607,16 @@ fn item(sym: Sym, n: i64, roles: u16) -> Item {
         roles,
         via: None,
         children: Vec::new(),
-        truncated: false,
+        more: 0,
+    }
+}
+
+impl Item {
+    fn set_children(&mut self, mut children: Vec<Item>) {
+        sort_items(&mut children);
+        self.more = children.len().saturating_sub(MAX_TARGETS);
+        children.truncate(MAX_TARGETS);
+        self.children = children;
     }
 }
 

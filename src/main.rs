@@ -24,15 +24,14 @@ struct Cli {
 enum Command {
     /// Build or refresh the index for a project
     Index(IndexArgs),
-    /// Serve the map of an indexed project and open it in a browser
+    /// Refresh the index, then serve the map and open it in a browser
     Open(OpenArgs),
 }
 
 #[derive(clap::Args)]
 struct OpenArgs {
-    /// Project root
-    #[arg(default_value = ".")]
-    root: PathBuf,
+    #[command(flatten)]
+    index: IndexArgs,
     /// Address to listen on; use 0.0.0.0 to reach it from another machine
     #[arg(long, default_value = "127.0.0.1")]
     host: String,
@@ -62,7 +61,7 @@ struct IndexArgs {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Index(args) => index(args),
+        Command::Index(args) => index(&args),
         Command::Open(args) => open(args),
     };
     match result {
@@ -74,12 +73,12 @@ fn main() -> ExitCode {
     }
 }
 
-fn index(args: IndexArgs) -> Result<(), String> {
+fn index(args: &IndexArgs) -> Result<(), String> {
     let root = args
         .root
         .canonicalize()
         .map_err(|e| format!("{}: {e}", args.root.display()))?;
-    let units = match args.compdb.or_else(|| compdb::find(&root)) {
+    let units = match args.compdb.clone().or_else(|| compdb::find(&root)) {
         Some(path) => compdb::load(&path).map_err(|e| format!("{}: {e}", path.display()))?,
         None => {
             eprintln!("no compile_commands.json found, guessing include paths");
@@ -124,22 +123,17 @@ fn index(args: IndexArgs) -> Result<(), String> {
 }
 
 fn open(args: OpenArgs) -> Result<(), String> {
+    index(&args.index)?;
     let root = args
+        .index
         .root
         .canonicalize()
-        .map_err(|e| format!("{}: {e}", args.root.display()))?;
+        .map_err(|e| format!("{}: {e}", args.index.root.display()))?;
     let db = root.join(".callmap/index.db");
-    if !db.is_file() {
-        return Err(format!(
-            "{} is not indexed yet; run `callmap index {}` first",
-            root.display(),
-            args.root.display()
-        ));
-    }
     let app = server::App::load(root, db)?;
     let (server, addr) = server::bind(&args.host, args.port)?;
     let url = format!("http://{addr}/");
-    eprintln!("{} symbols, serving on {url}", app.symbol_count());
+    eprintln!("serving on {url}");
     if !args.no_browser {
         launch_browser(&url);
     }

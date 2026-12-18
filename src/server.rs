@@ -34,10 +34,6 @@ impl App {
             names,
         })
     }
-
-    pub fn symbol_count(&self) -> usize {
-        self.names.len()
-    }
 }
 
 pub fn bind(host: &str, port: u16) -> Result<(Server, SocketAddr), String> {

@@ -75,10 +75,6 @@ impl Names {
         Ok(Names { entries })
     }
 
-    pub fn len(&self) -> usize {
-        self.entries.len()
-    }
-
     pub fn search(&self, query: &str, limit: usize) -> Vec<Hit<'_>> {
         let query = query.trim();
         if query.is_empty() {

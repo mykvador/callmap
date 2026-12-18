@@ -1,0 +1,109 @@
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use rusqlite::Connection;
+
+fn copy_fixture(name: &str, test: &str) -> PathBuf {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name);
+    let dst = std::env::temp_dir().join(format!("callmap-{test}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dst);
+    std::fs::create_dir_all(&dst).unwrap();
+    for e in std::fs::read_dir(&src).unwrap() {
+        let e = e.unwrap();
+        if e.file_type().unwrap().is_file() {
+            std::fs::copy(e.path(), dst.join(e.file_name())).unwrap();
+        }
+    }
+    dst
+}
+
+fn index(root: &Path) {
+    let out = Command::new(env!("CARGO_BIN_EXE_callmap"))
+        .arg("index")
+        .arg(root)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// (from, kind, to) by name, with the file of static functions spelled out
+/// so the two helpers stay apart.
+fn edges(root: &Path) -> BTreeSet<(String, u8, String)> {
+    let conn = Connection::open(root.join(".callmap/index.db")).unwrap();
+    let mut st = conn
+        .prepare(
+            "SELECT s.name, s.usr, e.kind, d.name, d.usr FROM edges e
+             JOIN symbols s ON s.id = e.src JOIN symbols d ON d.id = e.dst",
+        )
+        .unwrap();
+    let label = |name: String, usr: String| match usr.split_once(".c@F@") {
+        Some((file, _)) => format!("{}:{name}", file.trim_start_matches("c:")),
+        None => name,
+    };
+    st.query_map([], |r| {
+        Ok((
+            label(r.get(0)?, r.get(1)?),
+            r.get(2)?,
+            label(r.get(3)?, r.get(4)?),
+        ))
+    })
+    .unwrap()
+    .map(Result::unwrap)
+    .collect()
+}
+
+const CALL: u8 = 1;
+const CALL_VIA: u8 = 2;
+const HOLDS: u8 = 3;
+
+#[test]
+fn resolves_calls_through_pointers() {
+    let root = copy_fixture("devices", "pointers");
+    index(&root);
+    let got = edges(&root);
+    let want = [
+        ("main", CALL, "register_handler"),
+        ("main", CALL, "main:tick"),
+        ("disk:disk_open", CALL, "disk:helper"),
+        ("net:net_open", CALL, "net:helper"),
+        ("device_open", CALL_VIA, "open"),
+        ("open", HOLDS, "disk:disk_open"),
+        ("open", HOLDS, "net:net_open"),
+        ("close", HOLDS, "net:net_close"),
+        ("dispatch", CALL_VIA, "handler"),
+        ("handler", HOLDS, "fn"),
+        ("fn", HOLDS, "main:on_event"),
+        ("main", CALL_VIA, "run"),
+        ("run", HOLDS, "main:cmd_list"),
+        ("run", HOLDS, "main:cmd_quit"),
+        ("syscalls", HOLDS, "main:device_open_minor"),
+        ("fire", CALL_VIA, "event_handlers"),
+        ("event_handlers", HOLDS, "events:on_boot"),
+        ("event_handlers", HOLDS, "events:on_halt"),
+    ];
+    let missing: Vec<_> = want
+        .iter()
+        .filter(|(a, k, b)| !got.contains(&(a.to_string(), *k, b.to_string())))
+        .collect();
+    assert!(missing.is_empty(), "missing {missing:?}\ngot {got:#?}");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn reindexing_an_edited_file_gives_the_same_graph() {
+    let root = copy_fixture("devices", "reindex");
+    index(&root);
+    let before = edges(&root);
+
+    let disk = root.join("disk.c");
+    let text = std::fs::read_to_string(&disk).unwrap();
+    std::fs::write(&disk, format!("{text}\n")).unwrap();
+    index(&root);
+    assert_eq!(before, edges(&root));
+
+    std::fs::remove_file(root.join("names.c")).unwrap();
+    index(&root);
+    assert_eq!(before, edges(&root));
+    let _ = std::fs::remove_dir_all(root);
+}

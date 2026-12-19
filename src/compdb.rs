@@ -124,7 +124,20 @@ fn absolute(dir: &Path, p: &Path) -> PathBuf {
     } else {
         dir.join(p)
     };
-    joined.canonicalize().unwrap_or(joined)
+    canonical(&joined).unwrap_or(joined)
+}
+
+/// `Path::canonicalize`, except that on Windows it keeps `C:\...` rather
+/// than `\\?\C:\...`, which never prefixes the paths clang reports.
+pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
+    let p = path.canonicalize()?;
+    #[cfg(windows)]
+    if let Some(plain) = p.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        if !plain.starts_with(r"UNC\") {
+            return Ok(PathBuf::from(plain));
+        }
+    }
+    Ok(p)
 }
 
 fn defaults() -> Vec<String> {

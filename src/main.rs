@@ -74,10 +74,8 @@ fn main() -> ExitCode {
 }
 
 fn index(args: &IndexArgs) -> Result<(), String> {
-    let root = args
-        .root
-        .canonicalize()
-        .map_err(|e| format!("{}: {e}", args.root.display()))?;
+    let root =
+        compdb::canonical(&args.root).map_err(|e| format!("{}: {e}", args.root.display()))?;
     let units = match args.compdb.clone().or_else(|| compdb::find(&root)) {
         Some(path) => compdb::load(&path).map_err(|e| format!("{}: {e}", path.display()))?,
         None => {
@@ -124,10 +122,7 @@ fn index(args: &IndexArgs) -> Result<(), String> {
 
 fn open(args: OpenArgs) -> Result<(), String> {
     index(&args.index)?;
-    let root = args
-        .index
-        .root
-        .canonicalize()
+    let root = compdb::canonical(&args.index.root)
         .map_err(|e| format!("{}: {e}", args.index.root.display()))?;
     let db = root.join(".callmap/index.db");
     let app = server::App::load(root, db)?;

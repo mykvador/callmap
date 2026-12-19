@@ -105,10 +105,7 @@ impl<'a> Query<'a> {
     }
 
     fn relative(&self, path: &str) -> String {
-        Path::new(path)
-            .strip_prefix(self.root)
-            .map(|p| p.display().to_string())
-            .unwrap_or_else(|_| path.to_owned())
+        relative(self.root, path)
     }
 
     pub fn sym(&self, id: i64) -> Result<Option<Sym>> {
@@ -716,6 +713,18 @@ fn sort_items(items: &mut [Item]) {
             .cmp(&b.sym.name)
             .then_with(|| a.sym.path.cmp(&b.sym.path))
     });
+}
+
+/// A path under the root as the page shows it, with `/` on every system.
+pub fn relative(root: &Path, path: &str) -> String {
+    match Path::new(path).strip_prefix(root) {
+        Ok(p) => p
+            .components()
+            .map(|c| c.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => path.to_owned(),
+    }
 }
 
 /// The identifiers in the body of the `#define` on `line` (1-based), in the

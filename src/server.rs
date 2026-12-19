@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use rusqlite::{Connection, params};
@@ -11,7 +11,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::db;
 use crate::model::{EdgeKind, Kind, flag, role};
-use crate::query::Query;
+use crate::query::{Query, relative};
 use crate::search::Names;
 
 mod assets {
@@ -377,12 +377,6 @@ fn overview(app: &App, conn: &Connection) -> rusqlite::Result<Value> {
 
 fn to_json<T: Serialize>(v: &T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| e.to_string())
-}
-
-fn relative(root: &Path, path: &str) -> String {
-    Path::new(path)
-        .strip_prefix(root)
-        .map_or_else(|_| path.to_owned(), |p| p.display().to_string())
 }
 
 fn header(name: &str, value: &str) -> Header {

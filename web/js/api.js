@@ -26,6 +26,9 @@
  *   broken: number, entry: Ranked[], called: Ranked[], types: Ranked[]
  * }} Overview
  *
+ * @typedef {{ sym: Sym, depth: number, next: number, possible: boolean, roles: number }} Caller
+ * @typedef {{ symbol: Sym, depth: number, files: number, total: number, immediate: number,
+ *   possible: number, levels: number[], limited: boolean, matches: number, rows: Caller[] }} Impact
  * @typedef {[number, number, string]} TreeEntry file id, file symbol id, path
  */
 
@@ -105,8 +108,21 @@ export const symbol = (id) => symbols.get(id, () => get(`symbol?id=${id}`));
 /** @param {number} id @returns {Promise<FileView>} */
 export const file = (id) => files.get(id, () => get(`file?id=${id}`));
 
-/** @param {string} q @returns {Promise<Hit[]>} */
-export const search = (q) => get(`search?q=${encodeURIComponent(q)}&limit=40`);
+/** @param {string} q @param {string} [kind] @returns {Promise<Hit[]>} */
+export const search = (q,kind="") => get(`search?q=${encodeURIComponent(q)}&limit=40&kind=${kind}`);
+
+/** @param {number} id @returns {Promise<Sym>} */
+export const brief = (id) => get("brief?id="+id);
+
+/** @param {number} from @param {number} to @param {boolean} pointers @param {number[]} avoid
+ * @returns {Promise<{routes:Hop[][],limited:boolean}>} */
+export const routes = (from,to,pointers,avoid) =>
+  get(`paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=5&avoid=${avoid.join(",")}`);
+
+/** @param {number} id @param {number} depth @param {boolean} pointers @param {string} q @param {number} offset
+ * @returns {Promise<Impact>} */
+export const impact = (id,depth,pointers,q,offset) =>
+  get(`impact?id=${id}&depth=${depth}&indirect=${Number(pointers)}&q=${encodeURIComponent(q)}&offset=${offset}`);
 
 /**
  * @param {number} src

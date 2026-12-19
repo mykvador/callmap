@@ -1,0 +1,34 @@
+// loaded only by the standalone example
+function offline(path) {
+  if (path in snapshot) return snapshot[path];
+  const [endpoint, params] = path.split("?");
+  const q = new URLSearchParams(params);
+  const id = Number(q.get("id"));
+  const mode = Number(q.get("indirect"));
+  const query = (q.get("q") || "").trim().toLowerCase();
+  if (endpoint === "brief") return snapshot["symbol?id=" + id].symbol;
+  if (endpoint === "search") {
+    const needle = query.replace(/::|->/g, ".");
+    return Object.keys(snapshot).filter(key => key.startsWith("symbol?id="))
+      .map(key => snapshot[key].symbol)
+      .filter(s => s.name && (!q.get("kind") || s.kind === q.get("kind")))
+      .filter(s => (s.parent ? s.parent+"."+s.name : s.name).toLowerCase().includes(needle))
+      .sort((a,b) => a.name.length-b.name.length);
+  }
+  if (endpoint === "impact") {
+    const data=snapshot["impact:"+id+":"+mode];
+    const depth=Number(q.get("depth"));
+    const rows=data.rows.filter(r => r.depth<=depth);
+    const matches=rows.filter(r => [r.sym.name,r.sym.path].some(s => s?.toLowerCase().includes(query)));
+    return {...data, depth, rows:matches, total:rows.length, matches:matches.length, levels:data.levels.slice(0,depth),
+      possible:rows.filter(r => r.possible).length, files:new Set(rows.map(r => r.sym.file).filter(Boolean)).size};
+  }
+  if (endpoint === "paths" || endpoint === "path") {
+    const key="paths?from="+q.get("from")+"&to="+q.get("to")+"&indirect="+mode+"&limit=5";
+    const skip=new Set((q.get("avoid") || "").split(",").map(Number));
+    const routes=(snapshot[key]?.routes || []).filter(path => path.every(hop => !skip.has(hop.sym.id)));
+    return endpoint === "path" ? routes[0] || [] : {routes,limited:false};
+  }
+  if (endpoint === "sites") return [];
+  throw new NotFound(path);
+}

@@ -56,11 +56,7 @@ impl Names {
                 name,
                 kind: Kind::from_u8(r.get(2)?),
                 parent: r.get(3)?,
-                path: path.map(|p| {
-                    Path::new(&p)
-                        .strip_prefix(root)
-                        .map_or(p.clone(), |r| r.display().to_string())
-                }),
+                path: path.map(|p| crate::query::relative(root, &p)),
                 line: r.get(5)?,
                 external: flags & flag::EXTERNAL != 0,
             })
@@ -76,7 +72,7 @@ impl Names {
         Ok(Names { entries })
     }
 
-    pub fn search(&self, query: &str, limit: usize) -> Vec<Hit<'_>> {
+    pub fn search(&self, query: &str, limit: usize, kind: Option<Kind>) -> Vec<Hit<'_>> {
         let query = query.trim();
         if query.is_empty() {
             return Vec::new();
@@ -90,6 +86,9 @@ impl Names {
 
         let mut scored: Vec<(u32, usize)> = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
+            if kind.is_some_and(|k| e.kind != k) {
+                continue;
+            }
             if let Some(scope) = &scope {
                 match &e.parent {
                     Some(p) if p.to_lowercase().starts_with(scope.as_str()) => {}

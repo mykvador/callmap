@@ -154,8 +154,54 @@ fn api(
                 .unwrap_or(40)
                 .min(200);
             let names = app.names.read().unwrap();
-            let hits = names.search(q.get("q").map_or("", String::as_str), limit);
+            let kind = match q.get("kind").map(String::as_str) {
+                Some("function") => Some(Kind::Function),
+                Some("field") => Some(Kind::Field),
+                Some("struct") => Some(Kind::Struct),
+                Some("file") => Some(Kind::File),
+                _ => None,
+            };
+            let hits = names.search(q.get("q").map_or("", String::as_str), limit, kind);
             Ok(Some(to_json(&hits)?))
+        }
+        "paths" => {
+            let (Some(from), Some(to)) = (id("from"), id("to")) else {
+                return Ok(None);
+            };
+            let avoid: Vec<i64> = q
+                .get("avoid")
+                .into_iter()
+                .flat_map(|s| s.split(','))
+                .filter_map(|s| s.parse().ok())
+                .take(64)
+                .collect();
+            query
+                .paths(
+                    from,
+                    to,
+                    id("indirect") == Some(1),
+                    id("limit").unwrap_or(3).clamp(1, 5) as usize,
+                    &avoid,
+                )
+                .map_err(|e| e.to_string())?
+                .map(|v| to_json(&v))
+                .transpose()
+        }
+        "impact" => {
+            let Some(symbol) = id("id") else {
+                return Ok(None);
+            };
+            query
+                .impact(
+                    symbol,
+                    id("depth").unwrap_or(3).clamp(1, 12) as usize,
+                    id("indirect") == Some(1),
+                    q.get("q").map_or("", String::as_str),
+                    id("offset").unwrap_or(0).max(0) as usize,
+                )
+                .map_err(|e| e.to_string())?
+                .map(|v| to_json(&v))
+                .transpose()
         }
         "path" => {
             let (Some(from), Some(to)) = (id("from"), id("to")) else {
@@ -165,6 +211,14 @@ fn api(
                 .path(from, to, id("indirect") == Some(1))
                 .map_err(|e| e.to_string())?
                 .map(|hops| to_json(&hops))
+                .transpose()
+        }
+        "brief" => {
+            let Some(id) = id("id") else { return Ok(None) };
+            query
+                .sym(id)
+                .map_err(|e| e.to_string())?
+                .map(|s| to_json(&s))
                 .transpose()
         }
         "symbol" => {

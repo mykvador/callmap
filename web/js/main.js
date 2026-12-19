@@ -6,6 +6,7 @@ import { Files } from "./files.js";
 import { Graph } from "./graph.js";
 import { access, kindName, label } from "./names.js";
 import { overview } from "./overview.js";
+import { impactView } from "./impact.js";
 import { pathView } from "./path.js";
 import { search } from "./search.js";
 
@@ -119,7 +120,26 @@ function hashSymbol() {
 }
 
 function route() {
-  const path = /^#\/path(?:\/(\d+)(?:\/(\d+)\/(0|1))?)?$/.exec(location.hash);
+  ui.panes.dataset.show="map";
+  syncTabs();
+  const impact=/^#\/impact\/(\d+)\/(\d+)\/([01])$/.exec(location.hash);
+  if (impact) {
+    const epoch=++state.epoch;
+    state.symbol=null;
+    hideSites();
+    renderTrail();
+    document.title="Impact · callmap";
+    ui.map.replaceChildren(impactView(Number(impact[1]),Number(impact[2]),impact[3]==="1",go,
+      (sym)=>{
+        if(sym.file==null || state.epoch!==epoch)return;
+        showSource("code");
+        openFile(sym.file,sym.line??0,sym.id).catch(failed);
+      }));
+    ui.map.scrollTop=0;
+    if(!state.file)showPane("files");
+    return;
+  }
+  const path = /^#\/path(?:\/(\d+)(?:\/(\d+)\/(0|1))?)?$/.exec(location.hash.split("?")[0]);
   if (path) {
     const epoch = ++state.epoch;
     state.symbol = null;

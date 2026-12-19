@@ -4,6 +4,9 @@ use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use super::{Query, Sym};
+
+mod impact;
+mod paths;
 use crate::db::Result;
 use crate::model::{EdgeKind, Kind};
 
@@ -80,6 +83,28 @@ impl<'q, 'c> Walk<'q, 'c> {
             }
         }
         Ok(matches)
+    }
+
+    fn incoming(&mut self, target: i64) -> Result<Vec<Link>> {
+        let mut out: Vec<_> = self
+            .query
+            .edges(target, EdgeKind::Call, true)?
+            .into_iter()
+            .map(|(id, _, _)| Link { id, via: None })
+            .collect();
+        if self.pointers {
+            for slot in self.query.holders(target)? {
+                for (id, _, _) in self.query.edges(slot, EdgeKind::CallVia, true)? {
+                    if let Some(site) = self.matching(id, slot, target)?.into_iter().next() {
+                        out.push(Link {
+                            id,
+                            via: Some(site),
+                        });
+                    }
+                }
+            }
+        }
+        Ok(out)
     }
 
     pub(super) fn outgoing(&mut self, id: i64) -> Result<Vec<Link>> {
@@ -241,56 +266,5 @@ impl Query<'_> {
             }
         }
         Ok(hop)
-    }
-
-    pub fn path(&self, from: i64, to: i64, indirect: bool) -> Result<Option<Vec<Hop>>> {
-        if self.kind_of(from)? != Some(Kind::Function) || self.kind_of(to)? != Some(Kind::Function)
-        {
-            return Ok(None);
-        }
-        let mut walk = Walk::new(self, indirect);
-        let mut queue = VecDeque::from([from]);
-        let mut prev = HashMap::from([(
-            from,
-            Link {
-                id: from,
-                via: None,
-            },
-        )]);
-        while let Some(src) = queue.pop_front() {
-            if prev.contains_key(&to) {
-                break;
-            }
-            for link in walk.outgoing(src)? {
-                if let Entry::Vacant(e) = prev.entry(link.id) {
-                    e.insert(Link {
-                        id: src,
-                        via: link.via,
-                    });
-                    queue.push_back(link.id);
-                }
-            }
-        }
-        let mut path = Vec::new();
-        if prev.contains_key(&to) {
-            let mut id = to;
-            let mut next = None;
-            loop {
-                let Some(sym) = self.sym(id)? else {
-                    return Ok(None);
-                };
-                path.push(self.hop(sym, next)?);
-                if id == from {
-                    break;
-                }
-                next = Some(Link {
-                    id,
-                    via: prev[&id].via,
-                });
-                id = prev[&id].id;
-            }
-            path.reverse();
-        }
-        Ok(Some(path))
     }
 }

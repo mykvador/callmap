@@ -83,7 +83,7 @@ export function search(input, list, go, functions = false) {
       return;
     }
     try {
-      const found = await api.search(q);
+      const found = await api.search(q,functions ? "function" : "");
       if (n !== asked) return;
       hits = functions ? found.filter((hit) => hit.kind === "function") : found;
       show(q);

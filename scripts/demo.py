@@ -43,11 +43,16 @@ def snapshot(binary, project):
             data[key] = get(key)
             if kind == 1:
                 functions[name] = sid
+            if kind in (1, 6, 8):
+                for mode in (0, 1):
+                    data[f"impact:{sid}:{mode}"] = get(f"impact?id={sid}&indirect={mode}&depth=12")
         for a in functions.values():
             for b in functions.values():
                 for mode in (0, 1):
-                    key = f"path?from={a}&to={b}&indirect={mode}"
-                    data[key] = get(key)
+                    key = f"paths?from={a}&to={b}&indirect={mode}&limit=5"
+                    result = get(key)
+                    if result["routes"]:
+                        data[key] = result
         for a, b, kind in db.execute("""
             SELECT src,dst,kind FROM edges UNION
             SELECT e.src,s.parent,4 FROM edges e JOIN symbols s ON e.dst=s.id
@@ -87,17 +92,9 @@ def bundle(data, route):
         if module.name == "api.js":
             start = js.index("  const res = await fetch")
             end = js.index("\n}", start)
-            js = "const snapshot=" + json.dumps(data, separators=(",", ":")) + ";\n" + js[:start] + """
-  if (path.startsWith("search?")) {
-    const q = new URLSearchParams(path.split("?")[1]).get("q").toLowerCase();
-    return Object.values(snapshot).filter(v => v?.symbol?.kind).map(v => v.symbol)
-      .filter(s => (s.parent ? s.parent+"."+s.name : s.name).toLowerCase().includes(q))
-      .sort((a,b) => a.name.length-b.name.length);
-  }
-  if (path in snapshot) return snapshot[path];
-  if (path.startsWith("sites?")) return [];
-  throw new NotFound(path);
-""" + js[end:]
+            adapter = (ROOT / "scripts/offline.js").read_text(encoding="utf8")
+            raw = json.dumps(data, separators=(",", ":"))
+            js = "const snapshot=" + raw + ";\n" + adapter + "\n" + js[:start] + "  return offline(path);" + js[end:]
         modules["demo/" + module.name] = inline("text/javascript", js.encode())
     tags = '<script type="importmap">' + json.dumps({"imports": modules}) + '</script>'
     tags += '<script type="module">if (!location.hash) history.replaceState(null,"","' + route

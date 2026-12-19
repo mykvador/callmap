@@ -16,6 +16,9 @@ export function pathView(from, to, indirect, go, open) {
   const run = h("button", {class:"primary"}, "Trace path");
   const possible = h("input", {type:"checkbox", checked:indirect});
   const ids = [from, to];
+  const query = new URLSearchParams(location.hash.split("?")[1]);
+  const skipped = [...new Set((query.get("skip") || "").split(",").map(Number).filter(id => Number.isSafeInteger(id) && id > 0))].slice(0,64);
+  const exclusions = h("div", {class:"exclusions"});
   let version = 0;
   const reset = () => {
     version++;
@@ -62,13 +65,15 @@ export function pathView(from, to, indirect, go, open) {
     h("h1", null, "Find a path"),
     h("div", {class:"endpoints"}, fields[0].node, swap, fields[1].node),
     h("div", {class:"options"}, h("label",null,possible, "Include possible pointer calls"), run),
-    result);
+    exclusions, result);
   possible.onchange = reset;
-  run.onclick = () => {
-    const hash = "#/path/" + ids.join("/") + "/" + Number(possible.checked);
+  /** @param {number[]} ignored */
+  const navigate = (ignored) => {
+    const hash = "#/path/" + ids.join("/") + "/" + Number(possible.checked) + (ignored.length ? "?skip="+ignored.join(",") : "");
     if (hash === location.hash) load();
     else location.hash = hash;
   };
+  run.onclick = () => navigate(skipped.filter(id => !ids.includes(id)));
   const error = () => result.replaceChildren(h("p", {class:"warn"}, "Could not load this path. Check the index and choose both functions again."));
   async function load() {
     const stamp = ++version;
@@ -77,7 +82,7 @@ export function pathView(from, to, indirect, go, open) {
       if (from && to) result.replaceChildren(h("p",null,"Following calls…"));
       await Promise.all([from,to].map(async (id,i) => {
         if (!id) return;
-        const {symbol} = await api.symbol(id);
+        const symbol = await api.brief(id);
         if (stamp === version) fields[i].select(symbol);
       }));
       if (stamp !== version) return;
@@ -86,13 +91,33 @@ export function pathView(from, to, indirect, go, open) {
         return;
       }
       run.disabled = false;
-      const hops = await api.trace(from,to,indirect);
+      const [response,ignored] = await Promise.all([
+        api.routes(from,to,indirect,skipped),
+        Promise.all(skipped.map(id => api.brief(id).catch(() => null))),
+      ]);
       if (stamp !== version || !view.isConnected) return;
-      if (!hops.length) {
-        result.replaceChildren(h("p", null, indirect ? "No path found in the indexed calls." :
-          "No direct path found. Try including possible pointer calls."));
+      exclusions.replaceChildren(...ignored.map((sym,i) => h("button",{
+        title:"Allow "+(sym?.path || "function"),onclick:()=>navigate(skipped.filter(id=>id!==skipped[i])),
+      },"Skip "+(sym?.name ?? skipped[i])+" ×")));
+      const {routes,limited} = response;
+      if (!routes.length) {
+        result.replaceChildren(h("p", null, skipped.length ? "No path with these exclusions." :
+          indirect ? "No path found in the indexed calls." : "No direct path found. Try including possible pointer calls."));
         return;
       }
+      /** @param {number} active */
+      const show = (active) => {
+        const tabs = h("div",{class:"route-tabs", "aria-label":"Alternative paths"});
+        if (routes.length>1) routes.forEach((route,index) => {
+          tabs.append(h("button", {
+            "aria-pressed":String(index===active), onclick:() => {
+              query.set("route",String(index));
+              history.replaceState(history.state,"",location.hash.split("?")[0]+"?"+query);
+              show(index);
+            },
+          }, "Path "+(index+1),h("span",null,(route.length-1)+(route.some(x=>x.via) ? " · possible" : " · direct"))));
+        });
+        const hops=routes[active];
       const count = hops.length-1;
       const summary = h("h2", null, count === 0 ? "Same function" : count + (count === 1 ? " call" : " calls"),
         h("small", null, hops.some(s => s.via) ? "Possible path" : "Direct path"));
@@ -108,7 +133,10 @@ export function pathView(from, to, indirect, go, open) {
         source.disabled = hop.file == null;
         const step = h("li",{class:hop.via ? "uncertain" : "",style:"--delay:"+Math.min(500,i*65)+"ms"},
           h("span",{class:"step"},String(i+1)),
-          h("div",{class:"hop"},source,h("button",{class:"explore",onclick:()=>go(sym.id),title:"Explore "+sym.name},"Map ↗")),
+          h("div",{class:"hop"},source,
+            i>0 && i<count && skipped.length<64 ? h("button", {class:"skip",title:"Find paths avoiding "+sym.name,
+              onclick:()=>navigate([...skipped,sym.id])},"Skip") : null,
+            h("button",{class:"explore",onclick:()=>go(sym.id),title:"Explore "+sym.name},"Map ↗")),
           hop.via ? h("details",{class:"via"},
             h("summary",null, (hop.receiver ? hop.receiver.name + "." + hop.via.name : "Possible via " + label(hop.via,true)),
               h("span",null,"Why?")),
@@ -120,8 +148,12 @@ export function pathView(from, to, indirect, go, open) {
         steps.append(step);
         return source;
       });
-      result.replaceChildren(summary,steps);
+      result.replaceChildren(tabs,summary,steps);
+      if(limited) result.append(h("p",{class:"warn"},"Search limit reached. There may be more alternatives."));
       if (!matchMedia("(max-width: 699px)").matches) nodes[0].click();
+      };
+      const requested = Number(query.get("route"));
+      show(Number.isInteger(requested) && requested >= 0 && requested < routes.length ? requested : 0);
     } catch { if (stamp === version) error(); }
   }
   load();

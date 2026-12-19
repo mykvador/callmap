@@ -159,6 +159,10 @@ export class Graph {
       h("h2", null, label(s)),
       sig && sig !== label(s) ? h("p", { class: "sig" }, sig) : null,
       where,
+      ["function","field","global"].includes(s.kind) ?
+        h("div",{class:"inspect-actions"},
+          h("button",{onclick:()=>{location.hash="#/impact/"+s.id+"/3/0";}},"Impact"),
+          s.kind==="function" ? h("button",{onclick:()=>{location.hash="#/path/"+s.id;}},"Find path") : null) : null,
       members,
     );
   }

@@ -4,6 +4,8 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod calls;
+mod diagnostics;
+mod selector;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -964,6 +966,7 @@ void tie(void){via(); also();}
             &indexer::Options {
                 root: root.clone(),
                 db: db.clone(),
+                compdb: None,
                 jobs: 1,
                 verbose: false,
             },

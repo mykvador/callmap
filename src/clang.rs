@@ -109,28 +109,40 @@ impl Drop for Index {
 
 pub struct Tu(CXTranslationUnit);
 
+#[derive(Default)]
+pub struct Diagnostics {
+    pub errors: usize,
+    pub file: Option<String>,
+    pub line: Option<u32>,
+    pub message: Option<String>,
+}
+
 impl Tu {
     pub fn cursor(&self) -> Cursor {
         Cursor(unsafe { clang_getTranslationUnitCursor(self.0) })
     }
 
-    pub fn error_count(&self) -> usize {
+    pub fn diagnostics(&self) -> Diagnostics {
+        let mut result = Diagnostics::default();
         unsafe {
-            let n = clang_getNumDiagnostics(self.0);
-            (0..n)
-                .filter(|&i| {
-                    let d = clang_getDiagnostic(self.0, i);
-                    let sev = clang_getDiagnosticSeverity(d);
-                    clang_disposeDiagnostic(d);
-                    sev >= CXDiagnostic_Error
-                })
-                .count()
+            for i in 0..clang_getNumDiagnostics(self.0) {
+                let d = clang_getDiagnostic(self.0, i);
+                if clang_getDiagnosticSeverity(d) >= CXDiagnostic_Error {
+                    result.errors += 1;
+                    if result.message.is_none() {
+                        result.message = Some(take(clang_getDiagnosticSpelling(d)));
+                        if let Some(loc) = file_loc(clang_getDiagnosticLocation(d)) {
+                            result.file = Some(loc.file.path());
+                            result.line = Some(loc.line);
+                        }
+                    }
+                }
+                clang_disposeDiagnostic(d);
+            }
         }
+        result
     }
 
-    /// Every file that went into this translation unit, main file included.
-    /// True when the file has an include guard or #pragma once, so it reads
-    /// the same wherever it is included.
     pub fn is_guarded(&self, file: File) -> bool {
         unsafe { clang_isFileMultipleIncludeGuarded(self.0, file.0) != 0 }
     }

@@ -12,11 +12,11 @@ use crate::model::{EdgeKind, Kind};
 
 #[derive(Serialize)]
 pub struct Assignment {
-    slot: Sym,
-    value: Sym,
-    file: i64,
-    path: String,
-    line: i64,
+    pub slot: Sym,
+    pub value: Sym,
+    pub file: i64,
+    pub path: String,
+    pub line: i64,
 }
 
 #[derive(Serialize)]

@@ -16,6 +16,7 @@ use crate::model::flag;
 pub struct Options {
     pub root: PathBuf,
     pub db: PathBuf,
+    pub compdb: Option<PathBuf>,
     pub jobs: usize,
     pub verbose: bool,
 }
@@ -40,7 +41,7 @@ struct Job {
 
 enum Done {
     Facts(i64, Box<TuFacts>),
-    Failed(PathBuf, String),
+    Failed(i64, PathBuf, String),
 }
 
 pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
@@ -106,6 +107,13 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     progress.finish();
 
     let finish = || -> rusqlite::Result<(usize, i64, i64)> {
+        let commands = opts
+            .compdb
+            .as_ref()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default();
+        conn.execute("INSERT INTO meta(key,value) VALUES('compdb',?1)
+                      ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",[commands])?;
         if wiped {
             db::collect_garbage(&conn, full)?;
             db::place_symbols(&conn, full)?;
@@ -163,11 +171,12 @@ fn parse(
     progress: &mut Progress,
 ) -> rusqlite::Result<Round> {
     let next = AtomicUsize::new(0);
-    let (tx, rx) = mpsc::sync_channel::<Done>(opts.jobs * 2);
+    let workers = opts.jobs.clamp(1, jobs.len());
+    let (tx, rx) = mpsc::sync_channel::<Done>(workers * 2);
     let mut round = Round { failed: Vec::new() };
 
     std::thread::scope(|s| {
-        for _ in 0..opts.jobs.max(1) {
+        for _ in 0..workers {
             let tx = tx.clone();
             let (next, claims, root) = (&next, &claims, opts.root.as_path());
             s.spawn(move || {
@@ -182,7 +191,7 @@ fn parse(
                             Box::new(extract::extract(&tu, job.id as u32, root, claims)),
                         ),
                         Err(code) => {
-                            Done::Failed(job.file.clone(), format!("libclang error {code}"))
+                            Done::Failed(job.id, job.file.clone(), format!("libclang error {code}"))
                         }
                     };
                     if tx.send(done).is_err() {
@@ -194,14 +203,16 @@ fn parse(
         drop(tx);
 
         let mut writer = db::Writer::new(conn)?;
+        let paths: HashMap<_, _> = jobs.iter().map(|j| (j.id, j.file.as_path())).collect();
         for done in rx {
             match done {
                 Done::Facts(unit, facts) => {
                     writer.write(unit, &facts, &claims)?;
-                    let path = jobs.iter().find(|j| j.id == unit).map(|j| j.file.as_path());
+                    let path = paths.get(&unit).copied();
                     progress.tick(path, &opts.root);
                 }
-                Done::Failed(path, why) => {
+                Done::Failed(unit, path, why) => {
+                    conn.execute("UPDATE units SET errors=1,failed=1,problem=?2,problem_file=NULL,problem_line=NULL WHERE id=?1",params![unit,&why])?;
                     progress.tick(Some(&path), &opts.root);
                     round.failed.push((path, why));
                 }
@@ -250,6 +261,21 @@ fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<(Vec<Job>, bool)>
         }
     }
 
+    let mut retry = conn.prepare(
+        "SELECT id,failed,problem,coalesce(problem_file,file),args FROM units WHERE errors>0",
+    )?;
+    let mut issues = retry.query([])?;
+    while let Some(r) = issues.next()? {
+        if r.get::<_, bool>(1)?
+            || header_now_exists(
+                &r.get::<_, String>(2)?,
+                &r.get::<_, String>(3)?,
+                &r.get::<_, String>(4)?,
+            )
+        {
+            dirty.insert(r.get(0)?);
+        }
+    }
     let mut jobs = Vec::new();
     let mut live = HashSet::new();
     for unit in units {
@@ -291,6 +317,34 @@ fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<(Vec<Job>, bool)>
     // walked by its owner first and seldom taken over.
     jobs.sort_by_cached_key(|j| (j.file.display().to_string(), j.args.join("\u{1f}")));
     Ok((jobs, !dirty.is_empty()))
+}
+
+fn header_now_exists(problem: &str, file: &str, args: &str) -> bool {
+    let Some(header) = problem
+        .strip_prefix('\'')
+        .and_then(|p| p.strip_suffix("' file not found"))
+    else {
+        return false;
+    };
+    if Path::new(file)
+        .parent()
+        .is_some_and(|p| p.join(header).is_file())
+    {
+        return true;
+    }
+    let mut args = args.split('\u{1f}');
+    while let Some(flag) = args.next() {
+        let path = match flag {
+            "-isystem" | "-idirafter" | "-iquote" | "-I" => args.next(),
+            _ => flag
+                .strip_prefix("-I")
+                .or_else(|| flag.strip_prefix("-iquote")),
+        };
+        if path.is_some_and(|p| Path::new(p).join(header).is_file()) {
+            return true;
+        }
+    }
+    false
 }
 
 fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {

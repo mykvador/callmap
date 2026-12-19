@@ -306,3 +306,103 @@ int change(struct state *s, int i) {
     drop(db);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn missing_header_is_retried_when_created() {
+    let root = copy_fixture("devices", "missing");
+    std::fs::write(
+        root.join("new.c"),
+        "#include \"generated.h\"\nint start(void) {return GENERATED;}\n",
+    )
+    .unwrap();
+    index(&root);
+    let errors = || {
+        let db = Connection::open(root.join(".callmap/index.db")).unwrap();
+        db.query_row(
+            "SELECT errors,problem,problem_line FROM units WHERE file LIKE '%new.c'",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                ))
+            },
+        )
+        .unwrap()
+    };
+    let (n, what, line) = errors();
+    assert!(n > 0 && what.unwrap().contains("generated.h"));
+    assert_eq!(line, Some(1));
+    std::fs::write(root.join("generated.h"), "#define GENERATED 1\n").unwrap();
+    index(&root);
+    assert_eq!(errors(), (0, None, None));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn read_only_queries_resolve_names_and_explain_pointer_hops() {
+    let root = copy_fixture("devices", "cli");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .args(args)
+            .arg(&root)
+            .arg("--json")
+            .env("LIBCLANG_PATH", root.join("absent"))
+            .output()
+            .unwrap()
+    };
+    let read = |args: &[&str]| -> serde_json::Value {
+        let out = run(args);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    let out = run(&["inspect", "main"]);
+    assert!(!out.status.success());
+    assert!(!root.join(".callmap").exists());
+    for d in ["one", "two"] {
+        std::fs::create_dir(root.join(d)).unwrap();
+        std::fs::write(root.join(d).join("ops.c"), "static void init(void){}").unwrap();
+    }
+    index(&root);
+    let out = run(&["inspect", "init"]);
+    assert!(!out.status.success());
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("one/ops.c") && err.contains("two/ops.c"));
+    let hit = read(&["inspect", "init@one/ops.c"]);
+    assert_eq!(hit["symbol"]["path"], "one/ops.c");
+    let id = format!("#{}", hit["symbol"]["id"]);
+    assert_eq!(read(&["inspect", &id]), hit);
+    assert_eq!(read(&["doctor"])["broken"], 0);
+    assert_eq!(
+        read(&["search", "device.refs", "--kind", "field"])[0]["name"],
+        "refs"
+    );
+    let impact = read(&["impact", "device->refs", "--depth", "1"]);
+    assert_eq!(impact["rows"][0]["sym"]["name"], "device_open");
+    assert_eq!(
+        read(&["path", "main", "on_event"])["routes"],
+        serde_json::json!([])
+    );
+    let indirect = read(&["path", "main", "on_event", "--indirect"]);
+    let dispatch = &indirect["routes"][0][1];
+    assert_eq!(dispatch["sym"]["name"], "dispatch");
+    assert_eq!(dispatch["via"]["name"], "handler");
+    assert_eq!(dispatch["evidence"][1]["value"]["name"], "on_event");
+    assert_eq!(
+        read(&[
+            "path",
+            "main",
+            "on_event",
+            "--indirect",
+            "--avoid",
+            "dispatch"
+        ])["routes"],
+        serde_json::json!([])
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

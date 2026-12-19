@@ -1,4 +1,5 @@
 mod clang;
+mod commands;
 mod compdb;
 mod db;
 #[cfg(windows)]
@@ -29,6 +30,8 @@ enum Command {
     Index(IndexArgs),
     /// Refresh the index, then serve the map and open it in a browser
     Open(OpenArgs),
+    #[command(flatten)]
+    Read(commands::Request),
 }
 
 #[derive(clap::Args)]
@@ -73,6 +76,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Index(args) => index(&args).map(|_| ()),
         Command::Open(args) => open(args),
+        Command::Read(request) => request.run(),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -86,8 +90,9 @@ fn main() -> ExitCode {
 fn index(args: &IndexArgs) -> Result<bool, String> {
     let root =
         compdb::canonical(&args.root).map_err(|e| format!("{}: {e}", args.root.display()))?;
-    let units = match args.compdb.clone().or_else(|| compdb::find(&root)) {
-        Some(path) => compdb::load(&path).map_err(|e| format!("{}: {e}", path.display()))?,
+    let compdb = args.compdb.clone().or_else(|| compdb::find(&root));
+    let units = match &compdb {
+        Some(path) => compdb::load(path).map_err(|e| format!("{}: {e}", path.display()))?,
         None => {
             eprintln!("no compile_commands.json found, guessing include paths");
             compdb::guess(&root)
@@ -104,6 +109,7 @@ fn index(args: &IndexArgs) -> Result<bool, String> {
     let opts = indexer::Options {
         root,
         db: dir.join("index.db"),
+        compdb,
         jobs,
         verbose: args.verbose,
     };

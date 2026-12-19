@@ -19,15 +19,15 @@ struct Entry {
 
 #[derive(Serialize)]
 pub struct Hit<'a> {
-    id: i64,
-    name: &'a str,
-    kind: Kind,
+    pub id: i64,
+    pub name: &'a str,
+    pub kind: Kind,
     #[serde(skip_serializing_if = "Option::is_none")]
-    parent: Option<&'a str>,
+    pub parent: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    path: Option<&'a str>,
+    pub path: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    line: Option<i64>,
+    pub line: Option<i64>,
 }
 
 /// Name lookup over every symbol worth jumping to, held in memory. A linear

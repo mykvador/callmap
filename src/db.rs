@@ -9,7 +9,7 @@ use crate::model::{EdgeKind, Kind, flag, role};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 8;
+const SCHEMA_VERSION: i64 = 9;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -27,6 +27,10 @@ CREATE TABLE IF NOT EXISTS units (
     file TEXT NOT NULL,
     args TEXT NOT NULL,
     errors INTEGER NOT NULL DEFAULT 0,
+    failed INTEGER NOT NULL DEFAULT 0,
+    problem TEXT,
+    problem_file TEXT,
+    problem_line INTEGER,
     UNIQUE (file, args)
 );
 CREATE TABLE IF NOT EXISTS unit_deps (
@@ -113,6 +117,19 @@ pub fn open_rw(path: &Path) -> Result<Connection> {
         conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     Ok(conn)
+}
+
+pub fn open_index(root: &Path) -> std::result::Result<Connection, String> {
+    let path = root.join(".callmap/index.db");
+    let db = open_ro(&path)
+        .map_err(|_| format!("cannot open {}. Run callmap index first", path.display()))?;
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    if version != SCHEMA_VERSION {
+        return Err("this index needs a refresh. Run callmap index first".into());
+    }
+    Ok(db)
 }
 
 pub fn open_ro(path: &Path) -> Result<Connection> {
@@ -399,10 +416,10 @@ impl<'c> Writer<'c> {
         for &d in &facts.deps {
             dep.execute(params![unit, paths[d as usize], facts.reached.contains(&d)])?;
         }
-        self.conn.execute(
-            "UPDATE units SET errors = ?2 WHERE id = ?1",
-            params![unit, facts.errors as i64],
-        )?;
+        let d = &facts.diagnostics;
+        self.conn.prepare_cached(
+            "UPDATE units SET errors=?2, failed=0, problem=?3, problem_file=?4, problem_line=?5 WHERE id=?1"
+        )?.execute(params![unit,d.errors as i64,d.message,d.file,d.line])?;
         Ok(())
     }
 }

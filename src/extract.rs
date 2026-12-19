@@ -62,7 +62,7 @@ pub struct TuFacts {
     pub reached: Vec<u32>,
     pub files: Vec<FileFacts>,
     pub symbols: Vec<Symbol>,
-    pub errors: usize,
+    pub diagnostics: crate::clang::Diagnostics,
 }
 
 /// Which translation unit owns which file. A guarded header is walked once,
@@ -227,7 +227,7 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
         reached: x.reached,
         files: x.files,
         symbols: x.symbols,
-        errors: tu.error_count(),
+        diagnostics: tu.diagnostics(),
     }
 }
 

@@ -1,11 +1,14 @@
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use std::path::Path;
+
 mod calls;
-pub use calls::Access;
 mod diagnostics;
 mod selector;
-use std::path::Path;
+
+pub use calls::{Access, Hop, Impact, Routes};
+pub use diagnostics::Report;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;

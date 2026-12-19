@@ -6,11 +6,14 @@ use serde::Serialize;
 use super::{Query, Sym};
 
 mod access;
-pub use access::Access;
 mod impact;
 mod paths;
+
 use crate::db::Result;
 use crate::model::{EdgeKind, Kind};
+pub use access::Access;
+pub use impact::Impact;
+pub use paths::Routes;
 
 #[derive(Serialize)]
 pub struct Assignment {

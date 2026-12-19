@@ -110,6 +110,40 @@ fn reindexing_an_edited_file_gives_the_same_graph() {
 
     std::fs::remove_file(root.join("names.c")).unwrap();
     index(&root);
-    assert_eq!(before, edges(&root));
+    let mut without = before.clone();
+    without.retain(|(from, _, _)| from != "names.c");
+    assert_ne!(without, before);
+    assert_eq!(without, edges(&root));
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn source_files_stay_in_the_index() {
+    let root = copy_fixture("devices", "files");
+    index(&root);
+    let conn = Connection::open(root.join(".callmap/index.db")).unwrap();
+    let mut st = conn
+        .prepare("SELECT name FROM symbols WHERE kind = 0 ORDER BY name")
+        .unwrap();
+    let files: Vec<String> = st
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    for name in ["disk.c", "events.c", "main.c", "names.c", "net.c", "ops.h"] {
+        assert!(
+            files.iter().any(|f| f == name),
+            "{name} missing from {files:?}"
+        );
+    }
+    let dangling: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM edges
+             WHERE src NOT IN (SELECT id FROM symbols) OR dst NOT IN (SELECT id FROM symbols)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(dangling, 0);
     let _ = std::fs::remove_dir_all(root);
 }

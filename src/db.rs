@@ -415,11 +415,13 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
 /// Drop symbols nothing points at any more, e.g. after a file was edited.
 pub fn collect_garbage(conn: &Connection) -> Result<usize> {
     // A struct survives while one of its fields does, so peel layer by layer.
+    // A source file nobody includes is never referenced, only a container.
     let mut total = 0;
     loop {
         let n = conn.execute(
             "DELETE FROM symbols WHERE
                  id NOT IN (SELECT symbol FROM occurrences)
+             AND id NOT IN (SELECT container FROM occurrences WHERE container IS NOT NULL)
              AND id NOT IN (SELECT slot FROM assigns)
              AND id NOT IN (SELECT value FROM assigns)
              AND id NOT IN (SELECT parent FROM symbols WHERE parent IS NOT NULL)",

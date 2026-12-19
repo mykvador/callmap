@@ -21,10 +21,11 @@ pub struct Options {
 }
 
 pub struct Summary {
+    pub changed: bool,
     pub units: usize,
     pub reindexed: usize,
     pub failed: Vec<(PathBuf, String)>,
-    pub with_errors: usize,
+    pub with_errors: i64,
     pub symbols: i64,
     pub occurrences: i64,
     pub edges: usize,
@@ -69,7 +70,6 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     )
     .map_err(|e| e.to_string())?;
     let mut failed = Vec::new();
-    let mut with_errors = 0;
     let mut parsed = Vec::new();
     let mut progress = Progress::new(jobs.len(), opts.verbose);
     // A header whose owner stopped including it (or vanished) would sit
@@ -99,7 +99,6 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
             claims.ambiguous.clone_from(&ambiguous);
             let round = parse(&lib, &conn, &jobs, claims, opts, &mut progress).map_err(sql)?;
             failed.extend(round.failed);
-            with_errors += round.with_errors;
             jobs = adopt_orphans(&conn, &opts.root).map_err(sql)?;
             progress.total += jobs.len();
         }
@@ -133,7 +132,13 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     };
     let (edges, symbols, occurrences) = finish().map_err(sql)?;
 
+    let with_errors = conn
+        .query_row("SELECT count(*) FROM units WHERE errors>0", [], |r| {
+            r.get(0)
+        })
+        .map_err(sql)?;
     Ok(Summary {
+        changed: wiped,
         units: units.len(),
         reindexed,
         failed,
@@ -147,7 +152,6 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
 
 struct Round {
     failed: Vec<(PathBuf, String)>,
-    with_errors: usize,
 }
 
 fn parse(
@@ -160,10 +164,7 @@ fn parse(
 ) -> rusqlite::Result<Round> {
     let next = AtomicUsize::new(0);
     let (tx, rx) = mpsc::sync_channel::<Done>(opts.jobs * 2);
-    let mut round = Round {
-        failed: Vec::new(),
-        with_errors: 0,
-    };
+    let mut round = Round { failed: Vec::new() };
 
     std::thread::scope(|s| {
         for _ in 0..opts.jobs.max(1) {
@@ -196,9 +197,6 @@ fn parse(
         for done in rx {
             match done {
                 Done::Facts(unit, facts) => {
-                    if facts.errors > 0 {
-                        round.with_errors += 1;
-                    }
                     writer.write(unit, &facts, &claims)?;
                     let path = jobs.iter().find(|j| j.id == unit).map(|j| j.file.as_path());
                     progress.tick(path, &opts.root);

@@ -1,0 +1,113 @@
+"""Build a standalone interactive HTML example using only the devices fixture."""
+import argparse
+import base64
+import json
+import re
+import shutil
+import sqlite3
+import subprocess
+import tempfile
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+WEB = ROOT / "web"
+
+
+def snapshot(binary, project):
+    process = subprocess.Popen(
+        [binary, "open", project, "--no-browser", "--port", "17321"],
+        stderr=subprocess.PIPE, text=True,
+    )
+    try:
+        for line in process.stderr:
+            if line.startswith("serving on "):
+                url = line.split()[2].rstrip(",") + "api/"
+                break
+        else:
+            raise RuntimeError("Could not start callmap")
+
+        def get(path):
+            with urllib.request.urlopen(url + path, timeout=10) as res:
+                return json.load(res)
+
+        data = {"revision": None, "tree": get("tree"), "overview": get("overview")}
+        data["overview"]["root"] = "tests/fixtures/devices"
+        for file, _, _ in data["tree"]:
+            key = f"file?id={file}"
+            data[key] = get(key)
+        db = sqlite3.connect(project / ".callmap/index.db")
+        functions = {}
+        for sid, name, kind in db.execute("SELECT id,name,kind FROM symbols"):
+            key = f"symbol?id={sid}"
+            data[key] = get(key)
+            if kind == 1:
+                functions[name] = sid
+        for a in functions.values():
+            for b in functions.values():
+                for mode in (0, 1):
+                    key = f"path?from={a}&to={b}&indirect={mode}"
+                    data[key] = get(key)
+        for a, b, kind in db.execute("""
+            SELECT src,dst,kind FROM edges UNION
+            SELECT e.src,s.parent,4 FROM edges e JOIN symbols s ON e.dst=s.id
+            WHERE s.parent IS NOT NULL
+        """):
+            key = f"sites?src={a}&dst={b}" + ("&holds" if kind == 3 else "")
+            data[key] = get(key)
+        db.close()
+        return data, "#/path/{}/{}/1".format(functions["main"], functions["on_event"])
+    finally:
+        process.terminate()
+        process.wait()
+
+
+def inline(mime, raw):
+    return "data:" + mime + ";base64," + base64.b64encode(raw).decode()
+
+
+def bundle(data, route):
+    html = (WEB / "index.html").read_text(encoding="utf8")
+    css = (WEB / "style.css").read_text(encoding="utf8")
+    for font in (WEB / "fonts").glob("*.woff2"):
+        css = css.replace("fonts/" + font.name, inline("font/woff2", font.read_bytes()))
+    css += "\n/* " + (WEB / "fonts/OFL.txt").read_text(encoding="utf8") + " */"
+    html = re.sub(r'<link rel="preload".*\n', "", html)
+    html = html.replace("icon.svg", inline("image/svg+xml", (WEB/"icon.svg").read_bytes()))
+    html = html.replace('<link rel="stylesheet" href="style.css">', "<style>" + css + "</style>")
+    modules = {}
+    for module in (WEB / "js").glob("*.js"):
+        js = module.read_text(encoding="utf8").replace('from "./', 'from "demo/')
+        if module.name == "api.js":
+            start = js.index("  const res = await fetch")
+            end = js.index("\n}", start)
+            js = "const snapshot=" + json.dumps(data, separators=(",", ":")) + ";\n" + js[:start] + """
+  if (path.startsWith("search?")) {
+    const q = new URLSearchParams(path.split("?")[1]).get("q").toLowerCase();
+    return Object.values(snapshot).filter(v => v?.symbol?.kind).map(v => v.symbol)
+      .filter(s => (s.parent ? s.parent+"."+s.name : s.name).toLowerCase().includes(q))
+      .sort((a,b) => a.name.length-b.name.length);
+  }
+  if (path in snapshot) return snapshot[path];
+  if (path.startsWith("sites?")) return [];
+  throw new NotFound(path);
+""" + js[end:]
+        modules["demo/" + module.name] = inline("text/javascript", js.encode())
+    tags = '<script type="importmap">' + json.dumps({"imports": modules}) + '</script>'
+    tags += '<script type="module">if (!location.hash) history.replaceState(null,"","' + route
+    tags += '"); await import("demo/main.js");</script>'
+    return html.replace('<script type="module" src="js/main.js"></script>', tags)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        project = Path(tmp) / "devices"
+        shutil.copytree(ROOT / "tests/fixtures/devices", project, ignore=shutil.ignore_patterns(".callmap"))
+        page = bundle(*snapshot(args.binary.resolve(), project))
+        if str(project) in page:
+            raise ValueError("Unexpected local path")
+        args.output.write_text(page, encoding="utf8")

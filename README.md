@@ -9,6 +9,28 @@ next to the map with every name in it clickable.
 It is meant for the first week with a codebase you did not write: a kernel, a
 database, a firmware tree someone handed over.
 
+![Following sys_write through the block layer to the disk driver in Linux 0.11](docs/linux-call-path.gif)
+
+## Follow a call
+
+Press **P** or choose **Find path**. Pick the start and end functions by
+name and file. Select a step in the shortest chain to see the call site
+beside the map. **Map ↗** opens that function’s neighbours. Browser Back
+returns to the route. Links with symbol IDs work within the same index.
+
+Only direct calls count by default. Enable **Include possible pointer calls**
+to include callbacks. In the [Linux 0.11 example](https://cdn.kernel.org/pub/linux/kernel/Historic/old-versions/linux-0.11.tar.gz),
+the last step from `add_request` to `do_hd_request` goes through
+`blk_dev_struct.request_fn`. The dashed line marks a possible target.
+This shows relationships in the source. It cannot tell which branch a
+running kernel took. Some vintage declarations and inline assembly in
+this tree produce diagnostics on modern Clang.
+
+Press **/** and enter `task_struct.state` to find a field. Its map
+separates reads, writes, read-modify-write operations and address taking.
+Click a count to see individual source lines. The menu includes the file
+browser, trail controls, light and dark themes, and a motion switch.
+
 ## Trying it on Redis
 
 ```sh
@@ -42,7 +64,15 @@ Clicking the count next to any edge shows the exact lines where it happens.
 
 ## Install
 
-You need Rust 1.85 or newer and libclang 17 or newer at run time.
+Portable builds bundle libclang and builtin headers. Extract the whole
+archive, then run `callmap/bin/callmap open /path/to/project --watch`.
+On Windows, double-click the executable to choose a folder. The project’s
+own dependencies, system headers and generated files still need to be
+available. The **Portable builds** workflow targets Windows x64, Linux
+x64 and macOS arm64. It also builds `callmap-demo.html`, an interactive
+example that runs offline. A version tag builds a draft for review.
+
+To build from source you need Rust 1.85 or newer and libclang 17 or newer.
 
 ```sh
 sudo apt install libclang-18-dev       # Debian, Ubuntu
@@ -68,8 +98,24 @@ or from wherever `--compdb` points. The usual ways to get one:
 | Make | `bear -- make` |
 | Linux kernel | `make compile_commands.json` after a build |
 
-Without one, callmap compiles every `.c` file under the root with the
-directories that hold headers on the include path. That is how xv6 indexes
+For a configured Linux tree, use the commands from the complete build.
+Run these in the kernel root on a Linux host with the kernel build
+dependencies installed. Choose your config first, for instance with
+`make defconfig` in a fresh checkout.
+
+```sh
+make -j"$(nproc)"
+make compile_commands.json
+callmap open . -p compile_commands.json -j 4 --watch
+```
+
+This covers the C files built by that configuration. Other architectures
+and disabled drivers need their own builds. Lower the parser count if
+memory is tight. On very large trees the OS may also limit file watches.
+
+Without a compilation database, callmap tries every `.c` file under the
+root. Above 128 header directories the guess is limited to the project
+root and include/. Smaller trees use all header directories. That is how xv6 indexes
 with no setup at all, but anything with generated headers or `-D` flags needs
 the real commands.
 
@@ -82,7 +128,10 @@ callmap index [ROOT]    refresh the index only
 
 Both take `-p FILE` for the compile commands, `-j N` for the number of
 parsers and `-v` to list files as they are parsed. `open` also takes
-`--port` (7461 by default), `--host` and `--no-browser`.
+`--port` (7461 by default), `--host`, `--no-browser` and `--watch`.
+Watch mode groups saves, rebuilds affected edges in one transaction, and
+refreshes the page after committing. The server binds to loopback by
+default. Keep it local when reading private source.
 
 The index is a SQLite file at `ROOT/.callmap/index.db`. Running either
 command again parses only the files that changed and the files that include
@@ -90,7 +139,8 @@ them, and ends up with the same index a run from scratch would build.
 
 ## Numbers
 
-Measured on a 4-core Xeon at 2.3 GHz with libclang 18.
+Historical baseline before incremental edge updates, measured on a
+4-core Xeon at 2.3 GHz with libclang 18.
 
 | Project | Files | From scratch | One file edited | Nothing changed | Symbols | Index |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -108,12 +158,17 @@ the rest.
 Each translation unit is parsed by libclang on its own thread. A header with
 an include guard or `#pragma once` is walked once, by the first unit in path
 order that includes it, so a header that reads differently under different
-flags is always read the same way; walking it once is what keeps the kernel
-under a minute. Headers without a guard, like X-macro `.def` files, are
+flags is always read the same way. Headers without a guard, like X-macro `.def` files, are
 walked in every unit that includes them, because they can expand
 differently each time.
 
-Function pointers are resolved without running anything: every assignment,
+Internal functions are scoped by source path. For external functions with
+multiple definitions, calls inside a defining unit can resolve locally.
+References from a third unit stay on the shared declaration until there is
+a unique definition. This avoids guessing which binary was linked.
+
+Calls on a named global constant table use its own initializer when known.
+Other function pointers are resolved without running anything. Every assignment,
 initializer and argument that puts a function into a field, global,
 parameter or local is recorded, and a call through that slot is connected to
 everything that reaches it. This errs on the side of showing too much: a

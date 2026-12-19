@@ -44,7 +44,9 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
         let _watcher = watcher;
         clang::attach(&lib);
         let refresh = || -> Result<(), String> {
-            index(&args)?;
+            if !index(&args)? {
+                return Ok(());
+            }
             let conn = db::open_ro(&db).map_err(|e| e.to_string())?;
             let next = Names::load(&conn, &root).map_err(|e| e.to_string())?;
             *names.write().unwrap() = next;

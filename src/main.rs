@@ -71,7 +71,7 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Index(args) => index(&args),
+        Command::Index(args) => index(&args).map(|_| ()),
         Command::Open(args) => open(args),
     };
     match result {
@@ -83,7 +83,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn index(args: &IndexArgs) -> Result<(), String> {
+fn index(args: &IndexArgs) -> Result<bool, String> {
     let root =
         compdb::canonical(&args.root).map_err(|e| format!("{}: {e}", args.root.display()))?;
     let units = match args.compdb.clone().or_else(|| compdb::find(&root)) {
@@ -127,7 +127,7 @@ fn index(args: &IndexArgs) -> Result<(), String> {
     for (path, why) in &s.failed {
         eprintln!("failed: {}: {why}", path.display());
     }
-    Ok(())
+    Ok(s.changed)
 }
 
 fn open(args: OpenArgs) -> Result<(), String> {

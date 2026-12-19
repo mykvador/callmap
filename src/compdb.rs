@@ -149,9 +149,17 @@ pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 fn defaults() -> Vec<String> {
-    ["-w", "-Qunused-arguments", "-ferror-limit=0"]
+    let mut args = ["-w", "-Qunused-arguments", "-ferror-limit=0"]
         .map(String::from)
-        .to_vec()
+        .to_vec();
+    if let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|bin| bin.join("resource")))
+        .filter(|p| p.join("include/stddef.h").is_file())
+    {
+        args.push(format!("-resource-dir={}", dir.display()));
+    }
+    args
 }
 
 /// Keep only what changes how the code is preprocessed and parsed. Build

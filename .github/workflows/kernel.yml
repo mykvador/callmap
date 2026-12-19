@@ -2,6 +2,14 @@ name: Linux kernel check
 
 on:
   workflow_dispatch:
+    inputs:
+      configuration:
+        description: Linux x86-64 configuration
+        type: choice
+        options:
+          - tinyconfig
+          - x86_64_defconfig
+        default: tinyconfig
   push:
     branches: ['codex/callmap-navigation']
     paths:
@@ -14,10 +22,11 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-24.04
-    timeout-minutes: 16
+    timeout-minutes: 95
     env:
       LIBCLANG_PATH: /usr/lib/llvm-18/lib
       LLVM: -18
+      KERNEL_CONFIG: ${{ inputs.configuration || 'x86_64_defconfig' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -35,7 +44,7 @@ jobs:
         id: kernel
         with:
           path: ${{ runner.temp }}/linux-6.12
-          key: linux-6.12-x64-llvm18-${{ hashFiles('.github/workflows/kernel.yml') }}
+          key: linux-6.12-x64-llvm18-v2-${{ env.KERNEL_CONFIG }}
       - name: Build Linux 6.12 for x86-64
         if: steps.kernel.outputs.cache-hit != 'true'
         working-directory: ${{ runner.temp }}
@@ -44,11 +53,15 @@ jobs:
           echo "b1a2562be56e42afb3f8489d4c2a7ac472ac23098f1ef1c1e40da601f54625eb  linux.tar.xz" | sha256sum -c -
           tar xf linux.tar.xz
           cd linux-6.12
-          make -s tinyconfig
-          scripts/config -e 64BIT -e PRINTK -e BLOCK -e BLK_DEV -e BLK_DEV_RAM -e PROC_FS -e SYSFS -e NET
-          make -s olddefconfig
-          make -s -j"$(nproc)" vmlinux
+          make -s "$KERNEL_CONFIG"
+          if [ "$KERNEL_CONFIG" = tinyconfig ]; then
+            scripts/config -e 64BIT -e PRINTK -e BLOCK -e BLK_DEV -e BLK_DEV_RAM -e PROC_FS -e SYSFS -e NET
+            make -s olddefconfig
+          fi
+          make -s -j"$(nproc)" all
           make -s compile_commands.json
+          du -sh .
+          df -h .
       - uses: actions/cache/save@v4
         if: steps.kernel.outputs.cache-hit != 'true'
         with:
@@ -58,7 +71,7 @@ jobs:
         run: python3 scripts/kernel.py target/release/callmap "$RUNNER_TEMP/linux-6.12" kernel-report.json
       - uses: actions/upload-artifact@v4
         with:
-          name: linux-6.12-report
+          name: linux-6.12-${{ env.KERNEL_CONFIG }}-report
           path: |
             kernel-report.json
             ${{ runner.temp }}/linux-6.12/.config

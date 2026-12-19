@@ -28,11 +28,12 @@ def benchmark(binary, root):
     def index():
         return run(binary, root, "index")
 
+    print(f"Compiling index for {len(sources)} C files", flush=True)
     first = index()
     print("Initial index", first, flush=True)
-    assert not first["broken"]
     doctor = run(binary, root, "doctor", "--limit", "8")
     print("Diagnostics", json.dumps(doctor, indent=2), flush=True)
+    assert not first["broken"]
     assert first["units"] == len(sources) and first["units"] > 354
     assert not first["failed"]
     warm = index()
@@ -71,13 +72,13 @@ def benchmark(binary, root):
     restored = index()
     for key in ["symbols", "references", "edges", "broken"]:
         assert first[key] == restored[key], (key, first[key], restored[key])
-    route = run(binary, root, "path", "vfs_write", "new_sync_write")
+    route = run(binary, root, "path", "vfs_write@fs/read_write.c", "new_sync_write@fs/read_write.c")
     assert len(route["routes"][0]) == 2
-    writers = run(binary, root, "impact", "file.f_pos", "--access", "write", "--depth", "1")
+    writers = run(binary, root, "impact", "file.f_pos@include/linux/fs.h", "--access", "write", "--depth", "1")
     assert writers["immediate"] > 0
     writer = writers["rows"][0]
     start = "#" + str(writer["sym"]["id"])
-    access = run(binary, root, "path", start, "file.f_pos", "--access", "write")["routes"][0]
+    access = run(binary, root, "path", start, "file.f_pos@include/linux/fs.h", "--access", "write")["routes"][0]
     assert len(access) == 2 and access[0]["access"] & 16
     assert access[0]["line"] == writer["site"]["line"]
     print("Field write", access[0]["sym"]["name"], access[0]["path"], access[0]["line"])
@@ -85,6 +86,7 @@ def benchmark(binary, root):
     print("Median edit including process startup", statistics.median(edits), "s")
     return {
         "c_units": len(sources),
+        "database_bytes": (root / ".callmap/index.db").stat().st_size,
         "first": first,
         "warm": warm,
         "unchanged_sites": len(baseline),

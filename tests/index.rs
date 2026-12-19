@@ -593,3 +593,27 @@ fn an_edit_reuses_unchanged_sites_and_drops_removed_calls() {
     assert!(sites().is_empty());
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn resolves_relative_build_directories_and_skips_empty_commands() {
+    let root = copy_fixture("devices", "relative-compdb");
+    let build = root.join("build");
+    std::fs::create_dir(&build).unwrap();
+    std::fs::write(
+        build.join("compile_commands.json"),
+        r#"[
+            {"file":"test.c","directory":"..","arguments":[]},
+            {"file":"test.c","directory":"..","arguments":["cc","-DFLAG","-c","test.c"]},
+            {"file":"test.c","directory":"..","command":"cc -c test.c"}
+        ]"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("test.c"),
+        "#ifdef FLAG\nvoid chosen(void) {}\nvoid entry(void) { chosen(); }\n#endif\n",
+    )
+    .unwrap();
+    index(&root);
+    assert!(edges(&root).contains(&("entry".into(), CALL, "chosen".into())));
+    let _ = std::fs::remove_dir_all(root);
+}

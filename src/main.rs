@@ -35,6 +35,8 @@ enum Command {
     },
     #[command(about = "Refresh the index, then serve the map and open it in a browser")]
     Open(OpenArgs),
+    #[command(about = "Prepare compile_commands.json with CMake, Make or Linux Kbuild")]
+    Compdb(compdb::Generate),
     #[command(flatten)]
     Read(commands::Request),
 }
@@ -82,6 +84,7 @@ fn main() -> ExitCode {
     let result = match cli.command {
         Command::Index { args, json } => index(&args, json).map(|_| ()),
         Command::Open(args) => open(args),
+        Command::Compdb(args) => args.prepare(),
         Command::Read(request) => request.run(),
     };
     match result {
@@ -100,7 +103,9 @@ fn index(args: &IndexArgs, json: bool) -> Result<bool, String> {
     let units = match &compdb {
         Some(path) => compdb::load(path).map_err(|e| format!("{}: {e}", path.display()))?,
         None => {
-            eprintln!("no compile_commands.json found, guessing include paths");
+            eprintln!(
+                "no compile_commands.json found, guessing include paths. Try callmap compdb to see build options"
+            );
             compdb::guess(&root)
         }
     };

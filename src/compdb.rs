@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+mod generate;
+pub use generate::Generate;
+
 pub struct Unit {
     pub file: PathBuf,
     pub args: Vec<String>,
@@ -32,22 +35,30 @@ pub fn load(path: &Path) -> io::Result<Vec<Unit>> {
     let entries: Vec<Entry> =
         serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
+    let db = canonical(path)?;
+    let base = db.parent().unwrap_or(Path::new("."));
     let mut seen = BTreeSet::new();
     let mut units = Vec::new();
     for e in entries {
-        let file = absolute(&e.directory, &e.file);
-        if !is_c_source(&file) || !seen.insert(file.clone()) {
+        if !is_c_source(&e.file) {
             continue;
         }
-        let raw = match (e.arguments, e.command) {
-            (Some(a), _) => a,
-            (None, Some(c)) => split_command(&c),
-            (None, None) => continue,
-        };
-        units.push(Unit {
-            args: sanitize(&raw, &e.directory),
-            file,
-        });
+        let dir = base.join(e.directory);
+        let raw = e
+            .arguments
+            .filter(|args| !args.is_empty())
+            .or_else(|| e.command.as_deref().map(split_command))
+            .unwrap_or_default();
+        if raw.is_empty() {
+            continue;
+        }
+        let file = absolute(&dir, &e.file);
+        if seen.insert(file.clone()) {
+            units.push(Unit {
+                args: sanitize(&raw, &dir),
+                file,
+            });
+        }
     }
     Ok(units)
 }
@@ -152,14 +163,64 @@ fn defaults() -> Vec<String> {
     args
 }
 
+fn is_msvc(compiler: &str) -> bool {
+    let name = compiler.rsplit(['/', '\\']).next().unwrap_or("");
+    ["cl", "cl.exe", "clang-cl", "clang-cl.exe"]
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(name))
+}
+
+fn msvc_flag(arg: &str) -> String {
+    for (flag, replacement) in [
+        ("/external:I", "-isystem"),
+        ("/I", "-I"),
+        ("/D", "-D"),
+        ("/U", "-U"),
+        ("/FI", "-include"),
+        ("/std:c", "-std=c"),
+    ] {
+        if let Some(value) = arg.strip_prefix(flag) {
+            return format!("{replacement}{value}");
+        }
+    }
+    arg.to_owned()
+}
+
 pub fn sanitize(raw: &[String], dir: &Path) -> Vec<String> {
     let mut out = vec!["-xc".to_string()];
-    let mut it = raw.iter().skip(1).peekable();
+    let msvc = raw.first().is_some_and(|s| is_msvc(s));
+    let mut it = raw.iter().skip(1);
     while let Some(a) = it.next() {
-        let a = a.as_str();
+        if msvc && a == "/link" {
+            break;
+        }
+        let converted;
+        let a = if msvc && a.starts_with('/') {
+            converted = msvc_flag(a);
+            converted.as_str()
+        } else {
+            a.as_str()
+        };
+        if matches!(
+            a,
+            "-o" | "-MF" | "-MT" | "-MQ" | "-x" | "-Xclang" | "-include-pch"
+        ) {
+            it.next();
+            continue;
+        }
+        let sysroot = match a {
+            "--sysroot" => it.next().map(String::as_str),
+            _ => a.strip_prefix("--sysroot="),
+        };
+        if let Some(value) = sysroot {
+            let root = absolute(dir, Path::new(value));
+            out.push(format!("--sysroot={}", root.display()));
+            continue;
+        }
         let path_flag = [
             "-I",
             "-isystem",
+            "-isysroot",
             "-iquote",
             "-idirafter",
             "-include",
@@ -170,12 +231,12 @@ pub fn sanitize(raw: &[String], dir: &Path) -> Vec<String> {
 
         if let Some(flag) = path_flag {
             let value = if a.len() > flag.len() {
-                Some(a[flag.len()..].to_string())
+                Some(&a[flag.len()..])
             } else {
-                it.next().cloned()
+                it.next().map(String::as_str)
             };
             if let Some(v) = value {
-                let v = absolute(dir, Path::new(&v));
+                let v = absolute(dir, Path::new(v));
                 if flag == "-I" {
                     out.push(format!("-I{}", v.display()));
                 } else {
@@ -186,16 +247,11 @@ pub fn sanitize(raw: &[String], dir: &Path) -> Vec<String> {
             continue;
         }
 
-        if a == "-D" || a == "-U" || a == "-target" {
+        if matches!(a, "-D" | "-U" | "-target" | "--target" | "-arch") {
             if let Some(v) = it.next() {
                 out.push(a.to_string());
                 out.push(v.clone());
             }
-            continue;
-        }
-
-        if matches!(a, "-o" | "-MF" | "-MT" | "-MQ" | "-x" | "-arch" | "-Xclang") {
-            it.next();
             continue;
         }
 
@@ -237,9 +293,26 @@ pub fn split_command(cmd: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut has = false;
-    let mut chars = cmd.chars();
+    let windows = cmd.contains(":\\") || cmd.split_whitespace().next().is_some_and(is_msvc);
+    let mut chars = cmd.chars().peekable();
     let mut quote: Option<char> = None;
     while let Some(c) = chars.next() {
+        if windows && c == '\\' {
+            let mut count = 1;
+            while chars.next_if_eq(&'\\').is_some() {
+                count += 1;
+            }
+            if chars.peek() == Some(&'"') {
+                cur.extend(std::iter::repeat_n('\\', count / 2));
+                if count % 2 == 1 {
+                    cur.push(chars.next().unwrap());
+                }
+            } else {
+                cur.extend(std::iter::repeat_n('\\', count));
+            }
+            has = true;
+            continue;
+        }
         match (quote, c) {
             (Some(q), c) if c == q => quote = None,
             (Some('"'), '\\') => {
@@ -251,6 +324,7 @@ pub fn split_command(cmd: &str) -> Vec<String> {
                 }
             }
             (Some(_), c) => cur.push(c),
+            (None, '\'') if windows => cur.push(c),
             (None, '\'' | '"') => {
                 quote = Some(c);
                 has = true;
@@ -284,6 +358,43 @@ mod tests {
     fn splits_quoted_arguments() {
         let got = split_command(r#"cc -DNAME="a b" -I'inc dir' -c x\ y.c"#);
         assert_eq!(got, ["cc", "-DNAME=a b", "-Iinc dir", "-c", "x y.c"]);
+    }
+
+    #[test]
+    fn windows_commands_preserve_backslashes_defines_and_include_directories() {
+        let args = split_command(
+            r#""D:\Build Tools\CL.exe" /DX=42 /UFOO /Iinc\lib /I"some dir" /std:c17 /Fobuild\ /c test.c"#,
+        );
+        assert_eq!(args[0], r"D:\Build Tools\CL.exe");
+        assert_eq!(args[6], "/Fobuild\\");
+        let dir = Path::new("project");
+        let flags = sanitize(&args, dir);
+        assert_eq!(&flags[..3], ["-xc", "-DX=42", "-UFOO"]);
+        assert_eq!(flags[3], format!("-I{}", dir.join(r"inc\lib").display()));
+        assert_eq!(flags[4], format!("-I{}", dir.join("some dir").display()));
+        assert_eq!(flags[5], "-std=c17");
+    }
+
+    #[test]
+    fn keeps_cross_build_options_and_ignores_precompiled_headers() {
+        let args = split_command(
+            "cc --sysroot=sdk -target arm64-apple-darwin -arch arm64 -include-pch pch.h -isysroot osx /Users/joe/main.c",
+        );
+        let dir = Path::new("project");
+        let flags = sanitize(&args, dir);
+        assert_eq!(flags[1], format!("--sysroot={}", dir.join("sdk").display()));
+        assert_eq!(
+            &flags[2..7],
+            [
+                "-target",
+                "arm64-apple-darwin",
+                "-arch",
+                "arm64",
+                "-isysroot"
+            ]
+        );
+        assert_eq!(Path::new(&flags[7]), dir.join("osx"));
+        assert!(!flags.iter().any(|s| s.contains("pch") || s.contains("joe")));
     }
 
     #[test]

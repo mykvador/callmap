@@ -1,3 +1,4 @@
+import type { Match } from "./find.ts";
 import type { FileView } from "./api.ts";
 import { lexLine } from "./clex.ts";
 import { escape, perFrame } from "./dom.ts";
@@ -16,6 +17,8 @@ export class CodeView {
   mark: number;
   range: number[];
   pendingLine: number;
+  private results = new Map<number, Match[]>();
+  private current: Match | undefined;
 
   constructor(el: HTMLElement, go: (symbol: number) => void) {
     this.el = el;
@@ -66,6 +69,23 @@ export class CodeView {
       this.el.scrollTop = 0;
     }
     this.el.scrollLeft = 0;
+  }
+
+  highlight(hits: Match[], index: number) {
+    if (hits[index] && this.current && this.results.get(hits[index].line)?.includes(hits[index])) {
+      this.current = hits[index];
+    } else {
+      this.current = hits[index];
+      this.results.clear();
+      for (const hit of hits) {
+        const row = this.results.get(hit.line) ?? [];
+        row.push(hit);
+        this.results.set(hit.line, row);
+      }
+    }
+    if (this.current) this.scroll(this.current.line);
+    this.render(true);
+    this.el.querySelector(".match.here")?.scrollIntoView({ block: "nearest", inline: "center" });
   }
 
   setFocus(focus: number) {
@@ -133,21 +153,26 @@ export class CodeView {
         ref.fill(k, refs[k] - start, Math.min(text.length, refs[k] - start + refs[k + 1]));
       }
       html += `<div class="row${i + 1 === this.mark ? " at" : ""}"><span class="ln">${i + 1}</span><span class="src">`;
-      html += this.spans(text, cls, ref);
+      const found = this.results.get(i + 1);
+      const mask = found ? new Uint8Array(text.length) : undefined;
+      if (mask && found)
+        for (const hit of found) mask.fill(hit === this.current ? 2 : 1, hit.start - start, hit.end - start);
+      html += this.spans(text, cls, ref, mask);
       html += "</span></div>";
     }
     this.window.style.transform = `translateY(${from * LINE}px)`;
     this.window.innerHTML = html;
   }
 
-  spans(text: string, cls: Uint8Array, ref: Int32Array) {
+  spans(text: string, cls: Uint8Array, ref: Int32Array, mask?: Uint8Array) {
     const file = this.file as FileView;
     let out = "";
     let i = 0;
     while (i < text.length) {
       let j = i + 1;
-      while (j < text.length && cls[j] === cls[i] && ref[j] === ref[i]) j++;
-      const piece = escape(text.slice(i, j));
+      while (j < text.length && cls[j] === cls[i] && ref[j] === ref[i] && mask?.[j] === mask?.[i]) j++;
+      let piece = escape(text.slice(i, j));
+      if (mask?.[i]) piece = '<mark class="match' + (mask[i] === 2 ? " here" : "") + '">' + piece + "</mark>";
       const k = ref[i];
       if (k >= 0) {
         const sym = file.refs[k + 2];

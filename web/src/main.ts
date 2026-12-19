@@ -4,6 +4,7 @@ import type { Actions, Edge } from "./graph.ts";
 import * as api from "./api.ts";
 import { CodeView } from "./code.ts";
 import { h } from "./dom.ts";
+import { Find } from "./find.ts";
 import { Files } from "./files.ts";
 import { Graph } from "./graph.ts";
 import { Canvas, initial } from "./canvas.ts";
@@ -13,6 +14,9 @@ import { overview } from "./overview.ts";
 import { impactView } from "./impact.ts";
 import { pathView } from "./path.ts";
 import { search } from "./search.ts";
+import { diagnostics } from "./diagnostics.ts";
+import { Bookmarks } from "./bookmarks.ts";
+import { palette, type Choice } from "./palette.ts";
 
 export type Step = {
   id: number;
@@ -43,10 +47,18 @@ const state = {
   symbol: null as Sym | null,
   file: null as api.FileView | null,
   projectName: "",
+  generation: "",
+  revision: null as number | null,
   epoch: 0,
 };
+const choose = palette();
+const saved = new Bookmarks();
 let fileRequest = 0;
 const code = new CodeView(ui.lines, (id) => go(id));
+const find = new Find(code, () => showSource("code"));
+ui.path.after(find.button);
+ui.stale.before(find.bar);
+find.button.disabled = true;
 const files = new Files(ui.files, (entry) => {
   go(entry[1]);
   showSource("code");
@@ -64,7 +76,15 @@ let canvas: Canvas | undefined;
 const scenes: Map<number, Scene> = new Map();
 let preferDetails: boolean | undefined;
 
+function storeScene() {
+  if (!canvas) return;
+  canvas.state.camera = canvas.viewport.auto ? undefined : { ...canvas.viewport.camera };
+  saved.remember(canvas.root, canvas.state);
+}
+addEventListener("pagehide", storeScene);
+
 function leaveMap() {
+  storeScene();
   canvas?.close();
   canvas = undefined;
   graph.resize.disconnect();
@@ -98,13 +118,16 @@ function drawSymbol(n: api.Neighborhood, details: boolean = preferDetails ?? n.s
     bar.append(impact);
   }
   bar.append(h("span", { class: "bar-gap" }));
+  const mark = tool("bookmark", "Save symbol (B)", () => toggleBookmark());
+  mark.classList.add("save-symbol");
+  bar.append(mark);
   ui.map.scrollTop = 0;
   ui.map.scrollLeft = 0;
   if (details) {
     graph.show(n);
     ui.map.prepend(bar);
   } else {
-    const scene = scenes.get(s.id) ?? initial(s.id);
+    const scene = scenes.get(s.id) ?? saved.recall(s) ?? initial(s.id);
     scenes.delete(s.id);
     scenes.set(s.id, scene);
     if (scenes.size > 60) scenes.delete(scenes.keys().next().value ?? -1);
@@ -124,6 +147,7 @@ function drawSymbol(n: api.Neighborhood, details: boolean = preferDetails ?? n.s
   wide.classList.add("wide-toggle");
   bar.append(wide);
   syncWide();
+  syncBookmarks();
 }
 
 function syncWide() {
@@ -138,6 +162,10 @@ function syncWide() {
 search($("q") as HTMLInputElement, $("results") as HTMLUListElement, (id) => go(id));
 
 function go(id: number) {
+  if (!state.symbol && state.trail[state.at]?.id === id) {
+    jump(state.at);
+    return;
+  }
   if (state.symbol?.id === id) {
     if (state.symbol.file != null) openFile(state.symbol.file, state.symbol.line ?? 0, id);
     return;
@@ -187,6 +215,23 @@ function route() {
   if (hashSymbol() == null) ui.panes.classList.remove("wide");
   ui.panes.dataset.show = "map";
   syncTabs();
+  if (location.hash === "#/diagnostics") {
+    const epoch = ++state.epoch;
+    state.symbol = null;
+    hideSites();
+    renderTrail();
+    document.title = "Diagnostics · callmap";
+    ui.map.replaceChildren(
+      diagnostics((file, line) => {
+        if (epoch !== state.epoch) return;
+        showSource("code");
+        openFile(file, line, -1).catch(failed);
+      }),
+    );
+    ui.map.scrollTop = 0;
+    if (!state.file) showPane("files");
+    return;
+  }
   const impact = /^#\/impact\/(\d+)\/(\d+)\/([01])$/.exec(location.hash);
   if (impact) {
     const epoch = ++state.epoch;
@@ -228,15 +273,19 @@ function route() {
   else showSymbol(id);
 }
 
+function trailKey() {
+  return "callmap.trail." + state.generation;
+}
+
 function saveTrail() {
   try {
-    sessionStorage.setItem("callmap.trail", JSON.stringify({ trail: state.trail, at: state.at }));
+    sessionStorage.setItem(trailKey(), JSON.stringify({ trail: state.trail, at: state.at }));
   } catch {}
 }
 
 function loadTrail() {
   try {
-    const saved = JSON.parse(sessionStorage.getItem("callmap.trail") ?? "null");
+    const saved = JSON.parse(sessionStorage.getItem(trailKey()) ?? "null");
     if (saved && Array.isArray(saved.trail)) {
       state.trail = saved.trail;
       state.at = Math.min(saved.at, saved.trail.length - 1);
@@ -301,6 +350,8 @@ async function openFile(fileId: number, line: number, focus: number) {
   if (epoch !== state.epoch || request !== fileRequest) return;
   state.file = f;
   code.show(f, line, focus);
+  find.button.disabled = false;
+  find.refresh();
   const slash = f.path.lastIndexOf("/");
   ui.path.replaceChildren(f.path.slice(0, slash + 1), h("b", null, f.path.slice(slash + 1)));
   ui.path.title = `${f.path} (show in the file list)`;
@@ -318,12 +369,24 @@ function failed(e: unknown) {
 
 function renderTrail() {
   ui.trail.replaceChildren();
+  const back = tool("back", "Previous symbol", () => jump(state.at - (state.symbol ? 1 : 0)));
+  const forward = tool("arrow", "Next symbol", () => jump(state.at + 1));
+  const home = tool("grid", "Overview", () => (location.hash = "#/"));
+  back.disabled = state.at < (state.symbol ? 1 : 0);
+  forward.disabled = state.at >= state.trail.length - 1;
+  $("history").replaceChildren(back, forward, home);
   if (state.trail.length === 0) {
     ui.trail.append(
       h(
         "span",
         { class: "hint" },
-        "Every symbol you open is added here, so you can step back along the way you came.",
+        location.hash.startsWith("#/path")
+          ? "Call path"
+          : location.hash.startsWith("#/impact")
+            ? "Change impact"
+            : location.hash === "#/diagnostics"
+              ? "Diagnostics"
+              : "Project overview",
       ),
     );
     return;
@@ -417,6 +480,8 @@ function hideSites() {
 
 function showPane(pane: "code" | "files") {
   ui.lines.hidden = pane !== "code";
+  find.button.hidden = pane !== "code";
+  if (pane !== "code" && !find.bar.hidden) find.close();
   ui.files.hidden = pane !== "files";
   for (const b of ui.paneTabs.querySelectorAll("button")) {
     b.setAttribute("aria-selected", String(b.dataset.pane === pane));
@@ -509,20 +574,130 @@ function splitter() {
   apply();
 }
 
+function syncBookmarks() {
+  const mark = ui.map.querySelector(".save-symbol");
+  const active = state.symbol && saved.has(state.symbol.id);
+  mark?.setAttribute("aria-pressed", String(!!active));
+  const text = active ? "Remove bookmark (B)" : "Save symbol (B)";
+  mark?.setAttribute("title", text);
+  mark?.setAttribute("aria-label", text);
+  const n = saved.list().length;
+  $("saved").replaceChildren(icon("bookmark", 15), h("span", null, "Saved"), n ? h("b", null, n) : "");
+}
+
+function toggleBookmark() {
+  if (!state.symbol) return;
+  const stored = saved.toggle(state.symbol);
+  storeScene();
+  syncBookmarks();
+  canvas?.notify(
+    stored
+      ? saved.has(state.symbol.id)
+        ? "Map saved"
+        : "Bookmark removed"
+      : "Storage unavailable. Saved in this tab only.",
+  );
+}
+
+function bookmarks() {
+  choose(
+    "Saved symbols",
+    saved.list().map((s) => ({
+      name: label(s, true),
+      detail: s.path,
+      glyph: "bookmark",
+      run: () => go(s.id),
+    })),
+    "Open a symbol and press B to save it with its map.",
+  );
+}
+
+function quickActions() {
+  const opts: Choice[] = [
+    { name: "Search symbols", key: "/", glyph: "search", run: () => $("q").focus() },
+    { name: "Find a call path", key: "P", glyph: "path", run: () => $("trace").click() },
+    { name: "Saved symbols", glyph: "bookmark", run: bookmarks },
+    { name: "Browse files", glyph: "folder", run: () => $("browse").click() },
+    { name: "Project overview", glyph: "grid", run: () => (location.hash = "#/") },
+    { name: "Compiler diagnostics", glyph: "warning", run: () => (location.hash = "#/diagnostics") },
+    { name: $("theme").textContent ?? "Change theme", glyph: "sun", run: () => $("theme").click() },
+    { name: $("motion").textContent ?? "Animations", glyph: "layers", run: () => $("motion").click() },
+    { name: "Clear trail", glyph: "reset", run: () => $("clear").click() },
+  ];
+  const s = state.symbol;
+  if (s) {
+    opts.unshift({
+      name: saved.has(s.id) ? "Remove bookmark" : "Save symbol and map",
+      glyph: "bookmark",
+      key: "B",
+      run: toggleBookmark,
+    });
+    if (["function", "field", "global"].includes(s.kind))
+      opts.unshift({
+        name: "Inspect impact",
+        glyph: "impact",
+        detail: s.name,
+        run: () => (location.hash = "#/impact/" + s.id + "/3/0"),
+      });
+    if (canvas) opts.push({ name: "Fit map to view", key: "F", glyph: "fit", run: () => canvas?.viewport.fit() });
+  }
+  for (const step of state.trail.slice(-12).reverse()) {
+    if (step.name)
+      opts.push({
+        name: step.name,
+        detail: "Recent · " + kindName(step.kind),
+        glyph: "history",
+        run: () => go(step.id),
+      });
+  }
+  choose("Quick actions", opts);
+}
+
+function applyStatus(project: api.Status) {
+  state.projectName = project.name;
+  ui.project.textContent = project.name;
+  if (state.generation !== project.generation) {
+    state.generation = project.generation;
+    saved.load(project.generation);
+    scenes.clear();
+    state.trail = [];
+    state.at = -1;
+    loadTrail();
+    syncBookmarks();
+  }
+  state.revision = project.revision;
+  const health = $("health");
+  health.hidden = false;
+  health.classList.toggle("broken", !!project.broken);
+  const title = project.broken ? project.broken + " with errors" : project.units + " units";
+  health.replaceChildren(icon(project.broken ? "warning" : "check", 15), h("span", null, title));
+  health.title = "Compiler diagnostics · " + title;
+  health.setAttribute("aria-label", health.title);
+  $("watch-status").textContent = project.revision == null ? "Local index" : "Watching files";
+}
+
 async function start() {
-  loadTrail();
-  route();
   try {
-    const [o, entries] = await Promise.all([api.overview(), api.tree()]);
-    state.projectName = o.name ?? "";
-    ui.project.textContent = state.projectName;
-    if (!state.symbol) document.title = `${state.projectName} - callmap`;
-    files.load(entries);
-    if (state.file) files.select(state.file.id, state.file.path);
+    applyStatus(await api.status());
+    route();
+    if (state.revision != null) watch();
+    await loadFiles();
   } catch (e) {
     failed(e);
   }
 }
+
+async function loadFiles() {
+  files.load(await api.tree());
+  if (state.file) files.select(state.file.id, state.file.path);
+}
+
+$("commands").append(icon("command", 18));
+$("commands").onclick = quickActions;
+$("health").onclick = $("diagnose").onclick = () => (location.hash = "#/diagnostics");
+$("saved").onclick = bookmarks;
+document.querySelector(".top .search")?.prepend(icon("search", 16));
+
 const menu = $("menu");
 const trigger = $("menu-toggle");
 
@@ -541,7 +716,10 @@ $("trace").onclick = () => {
 };
 $("find-path").onclick = () => $("trace").click();
 $("find").onclick = () => $("q").focus();
-$("browse").onclick = () => showSource("files");
+$("browse").onclick = () => {
+  showSource("files");
+  files.focus();
+};
 $("clear").onclick = () => {
   state.trail = state.symbol ? [state.symbol] : [];
   state.at = state.trail.length - 1;
@@ -549,6 +727,26 @@ $("clear").onclick = () => {
   renderTrail();
 };
 document.addEventListener("keydown", (event) => {
+  if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    quickActions();
+    return;
+  }
+  if (document.querySelector("dialog[open]")) return;
+  if (state.file && (event.ctrlKey || event.metaKey) && ["f", "g"].includes(event.key.toLowerCase())) {
+    event.preventDefault();
+    find.open(event.key.toLowerCase() === "g");
+    return;
+  }
+  if (
+    event.key.toLowerCase() === "b" &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    !(event.target instanceof HTMLInputElement)
+  ) {
+    toggleBookmark();
+  }
   if (event.key === "Escape" && ui.panes.classList.contains("wide")) {
     ui.panes.classList.remove("wide");
     syncWide();
@@ -587,23 +785,29 @@ function preferences() {
 preferences();
 
 async function watch() {
-  const initial = await api.revision();
-  if (initial == null) return;
-  $("watch-status").textContent = "Watching files";
-  const poll = async () => {
-    try {
-      const next = await api.revision();
-      if (initial !== next) {
-        location.reload();
-        return;
+  try {
+    const current = await api.revision();
+    if (current !== state.revision) {
+      const project = await api.status();
+      api.invalidate();
+      storeScene();
+      applyStatus(project);
+      const previous = state.file;
+      state.file = null;
+      code.clear();
+      find.button.disabled = true;
+      ui.path.replaceChildren();
+      ui.stale.hidden = true;
+      route();
+      if (previous && !hashSymbol() && !location.hash.startsWith("#/path")) {
+        openFile(previous.id, code.mark, -1).catch(() => showPane("files"));
       }
-      $("watch-status").textContent = "Watching files";
-    } catch {
-      $("watch-status").textContent = "Reconnecting…";
+      await loadFiles();
     }
-    setTimeout(poll, document.hidden ? 4000 : 500);
-  };
-  await poll();
+    $("watch-status").textContent = "Watching files";
+  } catch {
+    $("watch-status").textContent = "Reconnecting…";
+  }
+  setTimeout(watch, document.hidden ? 4000 : 180);
 }
 start();
-watch().catch(() => {});

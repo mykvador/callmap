@@ -196,3 +196,14 @@ export const sites = (src: number, dst: number, holds: boolean, target?: number)
   get(`sites?src=${src}&dst=${dst}${holds ? "&holds" : ""}${target ? "&target=" + target : ""}`);
 export const tree = (): Promise<TreeEntry[]> => get("tree");
 export const overview = (): Promise<Overview> => get("overview");
+
+export type Status = { name: string; generation: string; units: number; broken: number; revision: number | null };
+
+export function status() {
+  return get<Status>("status");
+}
+
+export function invalidate() {
+  symbols.map.clear();
+  files.map.clear();
+}

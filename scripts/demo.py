@@ -31,6 +31,9 @@ def snapshot(binary, project):
                 return json.load(res)
 
         data = {"revision": None, "tree": get("tree"), "overview": get("overview")}
+        data["status"] = get("status")
+        data["status"]["generation"] = "devices-example"
+        data["diagnostics?offset=0&q="] = get("diagnostics")
         data["overview"]["root"] = "tests/fixtures/devices"
         for file, _, _ in data["tree"]:
             key = f"file?id={file}"

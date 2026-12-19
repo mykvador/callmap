@@ -20,15 +20,14 @@ export function overview(o: Overview, go: (id: number) => void) {
     if (!value) continue;
     counts.append(h("div", null, h("dt", null, plural), h("dd", null, n.format(value))));
   }
-  const warn =
-    o.broken > 0
-      ? h(
-          "p",
-          { class: "warn" },
-          `${o.broken} of ${o.units} translation units had errors, so some calls in them may be missing. `,
-          "A compile_commands.json from the real build fixes most of these.",
-        )
-      : null;
+  const warn = o.broken
+    ? h(
+        "button",
+        { class: "warn", onclick: () => (location.hash = "#/diagnostics") },
+        o.broken + " of " + o.units + " units have compiler errors. Some links may be missing. ",
+        h("b", null, "View diagnostics"),
+      )
+    : null;
   const list = (title: string, items: Ranked[], meta: (r: Ranked) => string) =>
     items.length
       ? h(

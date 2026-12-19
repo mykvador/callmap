@@ -105,6 +105,7 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     progress.finish();
 
     let finish = || -> rusqlite::Result<(usize, i64, i64)> {
+        conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES ('generation',lower(hex(randomblob(12))))",[])?;
         let commands = opts
             .compdb
             .as_ref()

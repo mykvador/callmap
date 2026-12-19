@@ -1,4 +1,5 @@
 import type { TreeEntry } from "./api.ts";
+import { icon } from "./icons.ts";
 import { h } from "./dom.ts";
 
 export type Dir = {
@@ -17,6 +18,15 @@ export class Files {
   root: Dir | null;
   expanded: Set<string>;
   current: number;
+  private items: TreeEntry[] = [];
+  private body = h("div", { class: "tree" });
+  private filter = h("input", {
+    type: "search",
+    placeholder: "Filter files",
+    spellcheck: "false",
+    "aria-label": "Filter files",
+  });
+  private counter = h("span");
 
   constructor(el: HTMLElement, open: (entry: TreeEntry) => void) {
     this.el = el;
@@ -24,9 +34,27 @@ export class Files {
     this.root = null;
     this.expanded = new Set();
     this.current = -1;
+    this.el.replaceChildren(
+      h("div", { class: "file-filter" }, icon("search", 15), this.filter, this.counter),
+      this.body,
+    );
+    this.filter.oninput = () => {
+      this.render();
+      this.el.scrollTop = 0;
+    };
+    this.filter.onkeydown = (e) => {
+      if (e.key === "Enter") this.body.querySelector("button.file")?.closest("button")?.click();
+      if (e.key === "ArrowDown") this.body.querySelector("button")?.focus();
+    };
+  }
+
+  focus() {
+    this.filter.focus();
+    this.filter.select();
   }
 
   load(entries: TreeEntry[]) {
+    this.items = entries;
     const root: Dir = { name: "", path: "", dirs: new Map(), files: [] };
     for (const entry of entries) {
       const parts = entry[2].split("/");
@@ -62,7 +90,30 @@ export class Files {
   render() {
     if (!this.root) return;
     const scroll = this.el.scrollTop;
-    this.el.replaceChildren(this.dir(this.root, 0));
+    const term = this.filter.value.trim().toLowerCase().replaceAll("\\", "/");
+    if (term) {
+      const hits = this.items.filter((entry) => entry[2].toLowerCase().includes(term));
+      this.counter.textContent = hits.length + " found";
+      const rows = hits.slice(0, 250).map((entry) =>
+        h(
+          "button",
+          {
+            class: "file match-file",
+            title: entry[2],
+            "aria-current": entry[0] === this.current ? "true" : null,
+            onclick: () => this.open(entry),
+          },
+          icon("file", 15),
+          entry[2],
+        ),
+      );
+      this.body.replaceChildren(...rows);
+      if (!hits.length) this.body.append(h("p", { class: "placeholder" }, "No matching files"));
+      if (hits.length > 250) this.body.append(h("p", { class: "placeholder" }, "Showing the first 250 results"));
+    } else {
+      this.counter.textContent = this.items.length + " files";
+      this.body.replaceChildren(this.dir(this.root, 0));
+    }
     this.el.scrollTop = scroll;
   }
 
@@ -83,7 +134,9 @@ export class Files {
             this.render();
           },
         },
-        `${d.name}/`,
+        icon(open ? "down" : "next", 12),
+        icon("folder", 16),
+        d.name,
       );
       ul.append(h("li", { role: "treeitem" }, button, open ? this.dir(d, depth + 1) : null));
     }
@@ -102,6 +155,7 @@ export class Files {
               title: f.entry[2],
               onclick: () => this.open(f.entry),
             },
+            icon("file", 15),
             f.name,
           ),
         ),

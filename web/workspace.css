@@ -1,0 +1,179 @@
+.top .search > .icon {
+  position: absolute;
+  left: 12px;
+  top: 10px;
+  color: var(--ink-3);
+  pointer-events: none;
+}
+.top .search input {
+  padding-left: 37px;
+  font-family: var(--sans);
+  font-size: 14px;
+}
+#commands {
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-content: center;
+  color: var(--ink-2);
+  border-radius: 8px;
+  border: 1px solid var(--rule);
+  flex: none;
+}
+#commands:hover { background: var(--wash); color: var(--accent) }
+.context,#history { display: flex; align-items: center }
+.context {
+  gap: 6px;
+  min-width: 0;
+  padding: 0 9px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--rule);
+}
+#history .tool { padding: 0 6px }
+#history .tool:last-child { margin-left: 5px }
+#history .tool:disabled { opacity: .36; background: transparent }
+.context .trail {
+  flex: 1;
+  min-width: 0;
+  padding: 0 4px;
+  border: none;
+  font-size: 12px;
+}
+.context .tool { font-size: 12px; flex-shrink: 0 }
+.context .hint { font-weight: 500; color: var(--ink-2); font-size: 13px }
+#saved b { color: var(--accent); font: 500 12px var(--mono) }
+#health { color: var(--accent) }
+#health.broken { color: var(--k-type) }
+#health::before { content: ""; width: 1px; height: 14px; background: var(--rule); margin-right: 5px }
+.save-symbol[aria-pressed=true] { color: var(--accent) }
+.save-symbol[aria-pressed=true] .icon { fill: currentColor }
+.warn { text-align: left }
+.warn b { color: var(--accent); font-weight: 600 }
+.warn:hover b { text-decoration: underline }
+.diagnostics .compiler { color: var(--ink-2); margin: 8px 0 24px; word-break: break-word }
+.diagnostics .advice { color: var(--ink-2); margin: 12px 0 }
+.diagnostics .filter-bar { gap: 14px; margin-top: 20px }
+.diagnostics [role=status] { color: var(--ink-2); font: 12px var(--mono); white-space: nowrap }
+.problem {
+  margin: 9px 0;
+  border: 1px solid var(--rule);
+  border-radius: 10px;
+  background: var(--panel);
+  padding: 14px 16px;
+  overflow-wrap: anywhere;
+}
+.problem .place { color: var(--ink-2); font: 500 13px var(--mono); text-align: left }
+.problem button.place { color: var(--accent) }
+.problem button.place:hover { text-decoration: underline }
+.problem .place svg { margin-right: 6px }
+.problem p { margin: 6px 0; font: 13px/20px var(--mono) }
+.problem small { color: var(--ink-2); font-size: 13px; display: inline-block; margin-right: 10px }
+.problem div small { margin-left: 10px }
+.palette {
+  padding: 0;
+  border: 1px solid var(--rule-2);
+  border-radius: 15px;
+  box-shadow: 0 30px 90px rgb(5 20 40 / 28%);
+  color: var(--ink);
+  background: var(--panel);
+  width: min(570px,94vw);
+  overflow: hidden;
+  margin-top: min(14vh,100px);
+}
+.palette::backdrop { background: rgb(7 20 35 / 40%); backdrop-filter: blur(3px) }
+.palette-query,.choices button,.palette footer {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 16px;
+}
+.palette-query { color: var(--ink-2); border-bottom: 1px solid var(--rule) }
+.palette-query input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 0;
+  background: none;
+  border: 0;
+  outline: 0;
+  font: 16px var(--sans);
+  color: var(--ink);
+}
+.choices { max-height: 58dvh; overflow: auto; padding: 7px }
+.choices button { padding: 10px 12px; width: 100%; text-align: left; font-weight: 500; border-radius: 8px }
+.choices button .icon { color: var(--ink-2) }
+.choices button[aria-selected=true] { background: var(--tint); color: var(--accent) }
+.choices button[aria-selected=true] .icon { color: var(--accent) }
+.choices span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis }
+.choices small { display: block; font-size: 12px; color: var(--ink-2); font-weight: 400; overflow-wrap: anywhere }
+.choices p { color: var(--ink-2); padding: 0 10px }
+.palette footer { border-top: 1px solid var(--rule); font-size: 12px; gap: 8px; color: var(--ink-2) }
+.palette kbd { border: 1px solid var(--rule); margin-left: 4px; border-radius: 4px; padding: 1px 5px; font: 12px var(--mono); color: var(--ink-2) }
+@media(min-width:700px) {
+  .top { gap: 10px }
+  .top .search { margin: 0 auto; max-width: min(46vw,610px) }
+  .brand { min-width: 145px; max-width: 30% }
+  .code-head { min-height: 49px }
+  .map-bar { z-index: 3 }
+}
+@media(max-width:699px) {
+  .top { column-gap: 7px }
+  .context { padding: 0 6px; gap: 2px }
+  #health span,#saved span { display: none }
+  #health::before { display: none }
+  .context .tool { padding: 0 6px }
+  .context .trail { height: 33px }
+  #history .tool:last-child { display: none }
+  .palette { margin-top: 15px }
+}
+@media(max-width:365px) {
+  #commands { display: none }
+}
+@media(prefers-reduced-motion:no-preference) {
+  .palette[open],.diagnostics { animation: appear .16s ease-out }
+}
+
+.code-head { gap: 6px; padding: 0 10px }
+.code-head .path { font-size: 12px }
+.code-head .tool:disabled { opacity: .4 }
+.file-filter,.file-find {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--panel);
+  font: 12px var(--sans);
+  color: var(--ink-2);
+}
+.file-filter { position: sticky; top: 0; z-index: 1; padding: 12px }
+.file-filter input,.file-find input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  border-radius: 5px;
+  border: 1px solid var(--rule);
+  padding: 0 8px;
+  background: var(--paper);
+  font: 13px var(--mono);
+  color: var(--ink);
+}
+.file-find button { padding: 0 5px; border-radius: 4px }
+.file-find button[aria-pressed=true] { background: var(--tint); color: var(--accent) }
+.file-find [role=status] { white-space: nowrap }
+.src .match { background: var(--marker); color: var(--ink) }
+.src .match.here { background: var(--accent); color: var(--contrast) }
+.files { padding-top: 0 }
+.tree { padding-top: 6px }
+.tree button.file,.tree button.dir { font-size: 13px; line-height: 29px }
+.tree button.file { padding-left: calc(35px + var(--depth,0)*16px) }
+.tree button.match-file { padding-left: 16px }
+.tree .file svg { color: var(--ink-3); margin: 0 9px 2px 0 }
+.tree button.dir { color: var(--ink); font-weight: 500 }
+.tree .dir svg { color: var(--ink-2); margin: 0 7px 2px 0 }
+.tree .dir svg + svg { color: var(--accent); margin-right: 9px }
+.tree .dir::before, .tree .dir[aria-expanded="true"]::before { content: none }
+.tree button[aria-current=true] { background: var(--tint); color: var(--accent) }
+@container (max-width:390px) {
+  .map-bar { padding: 5px }
+  .map-bar .tool { padding: 0 6px }
+}

@@ -144,6 +144,18 @@ fn api(
     let id = |key: &str| q.get(key).and_then(|v| v.parse::<i64>().ok());
 
     match endpoint {
+        "status" => {
+            let (generation,units,broken):(String,i64,i64)=conn.query_row(
+                "SELECT (SELECT value FROM meta WHERE key='generation'),count(*),count(*) FILTER (WHERE errors>0) FROM units",
+                [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
+            ).map_err(|e|e.to_string())?;
+            Ok(Some(json!({
+                "name":app.root.file_name().unwrap_or_default().to_string_lossy(),
+                "generation":generation,
+                "units":units,"broken":broken,
+                "revision":app.revision.as_ref().map(|v|v.load(Ordering::Acquire))
+            })))
+        }
         "revision" => Ok(Some(json!(
             app.revision.as_ref().map(|v| v.load(Ordering::Acquire))
         ))),

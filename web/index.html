@@ -9,6 +9,7 @@
 <link rel="preload" href="fonts/plex-sans-400.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 <link rel="stylesheet" href="map.css">
+<link rel="stylesheet" href="workspace.css">
 <script type="module" src="js/main.js"></script>
 </head>
 <body>
@@ -25,19 +26,26 @@
     <button class="primary" id="trace" title="Find a call path (P)">
       <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="4" cy="15" r="2.3"/><path d="M6 15h6a3 3 0 0 0 0-6H7a3 3 0 0 1 0-6h8m-3 3 3-3-3-3"/></svg>Find path
     </button>
+    <button id="commands" aria-label="Quick actions" title="Quick actions (Ctrl K)"></button>
     <button id="menu-toggle" aria-label="Menu" aria-expanded="false" aria-controls="menu"><svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
     <div id="menu" hidden>
       <a href="#/">Project overview</a>
       <button id="find">Search symbols <kbd>/</kbd></button>
       <button id="find-path">Find call path <kbd>P</kbd></button>
       <button id="browse">Browse files</button>
+      <button id="diagnose">Compiler diagnostics</button>
       <button id="theme"></button>
       <button id="motion"></button>
       <button id="clear">Clear trail</button>
       <span id="watch-status">Local index</span>
     </div>
   </header>
-  <nav class="trail" id="trail" aria-label="Trail"></nav>
+  <div class="context">
+    <div id="history"></div>
+    <nav class="trail" id="trail" aria-label="Trail"></nav>
+    <button class="tool" id="saved" title="Saved symbols"></button>
+    <button class="tool" id="health" title="Compiler diagnostics" hidden></button>
+  </div>
   <div class="tabs" id="tabs" role="tablist">
     <button role="tab" data-show="map" aria-selected="true">Map</button>
     <button role="tab" data-show="code" aria-selected="false">Code</button>

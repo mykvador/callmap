@@ -116,9 +116,15 @@ export function card(node: Vertex, root: boolean, expanded: Expansion) {
     );
     if (more) {
       const hidden = count - limit;
-      const t = text(hidden > 99 ? "99+" : "+" + hidden, pos.x > 0 ? -13 : 13, pos.y > 0 ? -11 : 25, "additional");
+      const t = text(
+        hidden > 99 ? "99+" : "+" + hidden,
+        pos.x > 0 ? -13 : pos.x < 0 ? 13 : 65,
+        pos.y > 0 ? -11 : 25,
+        "additional",
+      );
       t.setAttribute("text-anchor", pos.x > 0 ? "end" : "start");
-      port.append(t);
+      t.setAttribute("transform", port.getAttribute("transform") ?? "");
+      group.append(t);
     }
     group.append(port);
   }

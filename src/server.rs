@@ -12,7 +12,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::db;
 use crate::model::{Kind, role};
-use crate::query::{Access, Query, relative};
+use crate::query::{Access, Query, read_source, relative};
 use crate::search::Names;
 use clap::ValueEnum;
 
@@ -42,7 +42,7 @@ impl App {
 
 pub fn bind(host: &str, port: u16) -> Result<(Server, SocketAddr), String> {
     let mut last = String::new();
-    for p in port..port.saturating_add(20) {
+    for p in port..=port.saturating_add(19) {
         match Server::http((host, p)) {
             Ok(s) => {
                 let addr = s.server_addr().to_ip().ok_or("not an IP listener")?;
@@ -55,6 +55,7 @@ pub fn bind(host: &str, port: u16) -> Result<(Server, SocketAddr), String> {
 }
 
 pub fn serve(server: Server, app: App, threads: usize) {
+    let addr = server.server_addr().to_ip().expect("IP listener");
     let server = Arc::new(server);
     let app = Arc::new(app);
     std::thread::scope(|s| {
@@ -69,14 +70,36 @@ pub fn serve(server: Server, app: App, threads: usize) {
                     }
                 };
                 for req in server.incoming_requests() {
-                    handle(&app, &conn, req);
+                    handle(&app, &conn, addr, req);
                 }
             });
         }
     });
 }
 
-fn handle(app: &App, conn: &Connection, req: Request) {
+fn valid_host(addr: SocketAddr, host: &str) -> bool {
+    !addr.ip().is_loopback()
+        || host.parse::<SocketAddr>() == Ok(addr)
+        || host.eq_ignore_ascii_case(&format!("localhost:{}", addr.port()))
+        || (addr.port() == 80
+            && (host.eq_ignore_ascii_case("localhost") || host == addr.ip().to_string()))
+}
+
+fn handle(app: &App, conn: &Connection, addr: SocketAddr, req: Request) {
+    let get = |name: &'static str| {
+        req.headers()
+            .iter()
+            .find(|h| h.field.equiv(name))
+            .map(|h| h.value.as_str())
+    };
+    let foreign =
+        get("Sec-Fetch-Site").is_some_and(|value| !matches!(value, "same-origin" | "none"));
+    if !valid_host(addr, get("Host").unwrap_or_default())
+        || (foreign && req.url().starts_with("/api/"))
+    {
+        let _ = req.respond(Response::empty(403));
+        return;
+    }
     if *req.method() != Method::Get {
         let _ = req.respond(Response::empty(405));
         return;
@@ -99,7 +122,9 @@ fn handle(app: &App, conn: &Connection, req: Request) {
         let resp = Response::from_data(body)
             .with_status_code(status)
             .with_header(header("Content-Type", "application/json"))
-            .with_header(header("Cache-Control", "no-store"));
+            .with_header(header("Cache-Control", "no-store"))
+            .with_header(header("X-Content-Type-Options", "nosniff"))
+            .with_header(header("Cross-Origin-Resource-Policy", "same-origin"));
         let _ = req.respond(resp);
         return;
     }
@@ -119,6 +144,15 @@ fn handle(app: &App, conn: &Connection, req: Request) {
             vec![
                 header("Content-Type", mime),
                 header("Cache-Control", "no-cache"),
+                header("X-Content-Type-Options", "nosniff"),
+                header("Referrer-Policy", "no-referrer"),
+                header(
+                    "Content-Security-Policy",
+                    concat!(
+                        "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; ",
+                        "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+                    ),
+                ),
             ],
             Cursor::new(bytes.to_vec()),
             Some(bytes.len()),
@@ -149,15 +183,21 @@ fn api(
     };
     match endpoint {
         "status" => {
-            let (generation,units,broken):(String,i64,i64)=conn.query_row(
-                "SELECT (SELECT value FROM meta WHERE key='generation'),count(*),count(*) FILTER (WHERE errors>0) FROM units",
-                [],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))
-            ).map_err(|e|e.to_string())?;
+            let (generation, units, broken): (String, i64, i64) = conn
+                .query_row(
+                    "SELECT (SELECT value FROM meta WHERE key='generation'),
+                        count(*), count(*) FILTER (WHERE errors>0)
+                 FROM units",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map_err(|e| e.to_string())?;
             Ok(Some(json!({
-                "name":app.root.file_name().unwrap_or_default().to_string_lossy(),
-                "generation":generation,
-                "units":units,"broken":broken,
-                "revision":app.revision.as_ref().map(|v|v.load(Ordering::Acquire))
+                "name": app.root.file_name().unwrap_or_default().to_string_lossy(),
+                "generation": generation,
+                "units": units,
+                "broken": broken,
+                "revision": app.revision.as_ref().map(|v| v.load(Ordering::Acquire))
             })))
         }
         "revision" => Ok(Some(json!(
@@ -313,7 +353,7 @@ fn file(app: &App, conn: &Connection, id: i64) -> rusqlite::Result<Option<Value>
     let Ok((path, mtime, size)) = row else {
         return Ok(None);
     };
-    let Ok(bytes) = std::fs::read(&path) else {
+    let Some(bytes) = read_source(&app.root, &path) else {
         return Ok(None);
     };
     let stale = db::stat(&path) != (mtime, size);
@@ -462,4 +502,28 @@ fn decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn loopback_requires_the_listener_host_and_port() {
+        let addr = "127.0.0.1:7461".parse().unwrap();
+        assert!(valid_host(addr, "127.0.0.1:7461"));
+        assert!(valid_host(addr, "localhost:7461"));
+        assert!(valid_host("[::1]:7461".parse().unwrap(), "[::1]:7461"));
+        assert!(!valid_host(addr, "example.com:7461"));
+        assert!(!valid_host(addr, "localhost:8000"));
+    }
+
+    #[test]
+    fn source_files_must_belong_to_the_project() {
+        let root =
+            crate::compdb::canonical(std::path::Path::new("tests/fixtures/devices")).unwrap();
+        assert!(read_source(&root, "main.c").is_some());
+        assert!(read_source(&root, "../../index.rs").is_none());
+        assert!(read_source(&root, ".").is_none());
+    }
 }

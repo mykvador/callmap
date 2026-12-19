@@ -90,9 +90,11 @@ def check_watch(page, url, root):
     page.goto(url + "#/")
     choose(page, "q", "dispatch")
     expect(page.locator(".vertex .node-name", has_text="on_event")).to_have_count(1)
+    scale = page.locator(".scale")
+    before = scale.inner_text()
     page.get_by_title("Zoom in").click()
-    expect(page.locator(".scale")).not_to_have_text("100%")
-    zoom = page.locator(".scale").inner_text()
+    expect(scale).not_to_have_text(before)
+    zoom = scale.inner_text()
     page.evaluate("window.loadedOnce = true")
     source = root / "main.c"
     source.write_text(source.read_text().replace("on_event", "after_save"))

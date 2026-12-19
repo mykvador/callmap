@@ -239,7 +239,7 @@ impl<'a> Query<'a> {
         let (Some(file), Some(path), Some(line)) = (mac.file, &mac.path, mac.line) else {
             return Ok(Group::new("mentions", "Mentions", Vec::new()));
         };
-        let text = std::fs::read(self.root.join(path)).unwrap_or_default();
+        let text = read_source(self.root, path).unwrap_or_default();
         let names = macro_body_names(&text, line as usize, &mac.name);
         let mut st = self.conn.prepare_cached(
             "SELECT id, flags, file FROM symbols
@@ -666,7 +666,7 @@ impl<'a> Query<'a> {
                         [file],
                         |r| r.get(0),
                     )?;
-                    let bytes = std::fs::read(&path).unwrap_or_default();
+                    let bytes = read_source(self.root, &path).unwrap_or_default();
                     e.insert((path, bytes))
                 }
             };
@@ -711,6 +711,14 @@ fn sort_items(items: &mut [Item]) {
             .cmp(&b.sym.name)
             .then_with(|| a.sym.path.cmp(&b.sym.path))
     });
+}
+
+pub fn read_source(root: &Path, path: &str) -> Option<Vec<u8>> {
+    let path = crate::compdb::canonical(&root.join(path)).ok()?;
+    if !path.starts_with(root) || !path.is_file() {
+        return None;
+    }
+    std::fs::read(path).ok()
 }
 
 pub fn relative(root: &Path, path: &str) -> String {

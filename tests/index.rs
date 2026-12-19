@@ -170,3 +170,40 @@ fn definitions_move_with_their_file() {
     assert_eq!(line(&root), before + 3);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn separates_programs_and_rejoins_unique_definitions() {
+    let root = copy_fixture("devices", "programs");
+    for (dir, n) in [("a", 1), ("b", 2)] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        std::fs::write(root.join(dir).join("app.c"),format!(
+            "static int helper(void){{return {n};}}\nint run(void){{return helper();}}\nint main(void){{return run();}}\n"
+        )).unwrap();
+    }
+    std::fs::write(
+        root.join("client.c"),
+        "int run(void); int client(void){ return run(); }",
+    )
+    .unwrap();
+    index(&root);
+    let count = |sql: &str| -> i64 {
+        Connection::open(root.join(".callmap/index.db"))
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    };
+    assert_eq!(
+        count("SELECT count(*) FROM symbols WHERE name='main' AND kind=1"),
+        3
+    );
+    assert_eq!(count("SELECT count(*) FROM edges e JOIN symbols s ON s.id=e.src JOIN symbols d ON d.id=e.dst
+      WHERE e.kind=1 AND s.file=d.file AND ((s.name='main' AND d.name='run') OR (s.name='run' AND d.name='helper'))"),4);
+    let linked =
+        "SELECT count(*) FROM edges e JOIN symbols s ON s.id=e.src JOIN symbols d ON d.id=e.dst
+      WHERE s.name='client' AND d.name='run' AND d.flags & 2 != 0";
+    assert_eq!(count(linked), 0);
+    std::fs::remove_file(root.join("b/app.c")).unwrap();
+    index(&root);
+    assert_eq!(count(linked), 1);
+    let _ = std::fs::remove_dir_all(root);
+}

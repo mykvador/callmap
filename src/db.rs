@@ -9,7 +9,7 @@ use crate::model::{EdgeKind, Kind, flag, role};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -58,8 +58,10 @@ CREATE TABLE IF NOT EXISTS occurrences (
     line INTEGER NOT NULL,
     symbol INTEGER NOT NULL,
     role INTEGER NOT NULL,
+    receiver INTEGER,
     container INTEGER
 );
+CREATE INDEX IF NOT EXISTS definitions ON occurrences(symbol, file, unit) WHERE role & 1 != 0;
 CREATE INDEX IF NOT EXISTS occurrences_file ON occurrences (file, start);
 CREATE INDEX IF NOT EXISTS occurrences_symbol ON occurrences (symbol, container);
 CREATE INDEX IF NOT EXISTS occurrences_unit ON occurrences (unit);
@@ -324,8 +326,8 @@ impl<'c> Writer<'c> {
 
         let map = |x: u32| (x != NONE).then(|| ids[x as usize]);
         let mut occ = self.conn.prepare_cached(
-            "INSERT INTO occurrences (unit, file, start, len, line, symbol, role, container)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO occurrences (unit, file, start, len, line, symbol, role, container, receiver)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
         )?;
         let mut asg = self.conn.prepare_cached(
             "INSERT INTO assigns (unit, file, start, line, slot, value, container)
@@ -369,7 +371,8 @@ impl<'c> Writer<'c> {
                     o.line,
                     ids[o.symbol as usize],
                     o.role,
-                    map(o.container)
+                    map(o.container),
+                    map(o.receiver)
                 ])?;
             }
             for a in &f.assigns {
@@ -417,16 +420,13 @@ pub fn stat(path: &str) -> (i64, i64) {
 /// Cheap enough to redo from scratch after every run.
 pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
     let mut kinds: HashMap<i64, Kind> = HashMap::new();
-    let mut parents: HashMap<i64, i64> = HashMap::new();
+
     {
-        let mut st = conn.prepare("SELECT id, kind, parent FROM symbols")?;
+        let mut st = conn.prepare("SELECT id, kind FROM symbols")?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let id: i64 = r.get(0)?;
             kinds.insert(id, Kind::from_u8(r.get(1)?));
-            if let Some(p) = r.get::<_, Option<i64>>(2)? {
-                parents.insert(id, p);
-            }
         }
     }
 
@@ -460,7 +460,7 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
             if matches!(kind, Kind::Param | Kind::Local) && role & crate::model::role::CALL == 0 {
                 continue;
             }
-            if src == dst || parents.get(&dst) == Some(&src) && kind == Kind::Param {
+            if src == dst && role & crate::model::role::CALL == 0 {
                 continue;
             }
             if let Some(k) = EdgeKind::classify(role, kind) {

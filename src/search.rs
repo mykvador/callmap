@@ -71,6 +71,7 @@ impl Names {
                 .len()
                 .cmp(&b.name.len())
                 .then_with(|| a.name.cmp(&b.name))
+                .then_with(|| a.path.cmp(&b.path))
         });
         Ok(Names { entries })
     }

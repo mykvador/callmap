@@ -149,6 +149,16 @@ fn api(
                 .search(q.get("q").map_or("", String::as_str), limit);
             Ok(Some(to_json(&hits)?))
         }
+        "path" => {
+            let (Some(from), Some(to)) = (id("from"), id("to")) else {
+                return Ok(None);
+            };
+            query
+                .path(from, to, id("indirect") == Some(1))
+                .map_err(|e| e.to_string())?
+                .map(|hops| to_json(&hops))
+                .transpose()
+        }
         "symbol" => {
             let Some(id) = id("id") else { return Ok(None) };
             match query.neighborhood(id).map_err(|e| e.to_string())? {
@@ -342,15 +352,16 @@ fn overview(app: &App, conn: &Connection) -> rusqlite::Result<Value> {
     let pick = |sql: &str| -> rusqlite::Result<Vec<Value>> {
         let mut st = conn.prepare(sql)?;
         let rows = st.query_map([], |r| {
-            Ok(json!({ "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "kind": Kind::from_u8(r.get(2)?), "n": r.get::<_, i64>(3)? }))
+            let path = if r.as_ref().column_count()>4 {Some(relative(&app.root,&r.get::<_,String>(4)?))}else{None};
+            Ok(json!({ "path":path, "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "kind": Kind::from_u8(r.get(2)?), "n": r.get::<_, i64>(3)? }))
         })?;
         rows.collect()
     };
     let (function, field, external) = (Kind::Function as u8, Kind::Field as u8, flag::EXTERNAL);
     let (call, used) = (EdgeKind::Call as u8, EdgeKind::Use as u8);
     let entry = pick(&format!(
-        "SELECT id, name, kind, 0 FROM symbols
-         WHERE kind = {function} AND name = 'main' AND file IS NOT NULL ORDER BY id LIMIT 20"
+        "SELECT s.id, s.name, s.kind, 0, f.path FROM symbols s JOIN files f ON f.id=s.file
+         WHERE s.kind = {function} AND s.name = 'main' AND s.flags & 2 != 0 ORDER BY f.path LIMIT 100"
     ))?;
     let called = pick(&format!(
         "SELECT s.id, s.name, s.kind, count(*) AS c FROM edges e JOIN symbols s ON s.id = e.dst

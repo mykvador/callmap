@@ -86,12 +86,22 @@ pub struct Neighborhood {
 
 #[derive(Serialize)]
 pub struct Site {
+    pub roles: u16,
     pub file: i64,
     pub path: String,
     pub line: i64,
     pub start: i64,
     pub len: i64,
     pub text: String,
+}
+
+#[derive(Serialize)]
+pub struct Hop {
+    pub sym: Sym,
+    /// Pointer used to reach the next function, if any.
+    pub via: Option<Sym>,
+    pub line: Option<i64>,
+    pub file: Option<i64>,
 }
 
 pub struct Query<'a> {
@@ -173,31 +183,120 @@ impl<'a> Query<'a> {
     /// Functions a pointer slot may end up holding, following assignments
     /// between slots (a field set from a parameter set from an argument...).
     pub fn targets(&self, slot: i64) -> Result<Vec<i64>> {
-        let mut seen = HashSet::from([slot]);
-        let mut queue = VecDeque::from([slot]);
+        self.resolve(vec![slot])
+    }
+
+    fn call_targets(&self, caller: i64, slot: i64) -> Result<Vec<i64>> {
+        let mut sites=self.conn.prepare_cached(
+            "SELECT DISTINCT receiver FROM occurrences WHERE container=?1 AND symbol=?2 AND role & 4 != 0")?;
+        let mut init = self
+            .conn
+            .prepare_cached("SELECT DISTINCT value FROM assigns WHERE slot=?1 AND container=?2")?;
+        let mut seeds = Vec::new();
+        for site in sites.query_map([caller, slot], |r| r.get::<_, Option<i64>>(0))? {
+            let Some(receiver) = site? else {
+                return self.targets(slot);
+            };
+            let before = seeds.len();
+            for row in init.query_map([slot, receiver], |r| r.get(0))? {
+                seeds.push(row?);
+            }
+            if seeds.len() == before {
+                return self.targets(slot);
+            }
+        }
+        self.resolve(seeds)
+    }
+
+    fn resolve(&self, seeds: Vec<i64>) -> Result<Vec<i64>> {
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::from(seeds);
         let mut out = Vec::new();
         while let Some(s) = queue.pop_front() {
-            for (value, _, _) in self.edges(s, EdgeKind::Holds, false)? {
-                if !seen.insert(value) {
-                    continue;
-                }
-                match self.kind_of(value)? {
-                    Some(Kind::Function) => {
-                        out.push(value);
-                        if out.len() >= MAX_ITEMS {
-                            return Ok(out);
-                        }
-                    }
-                    Some(k) if k.is_slot() => queue.push_back(value),
-                    _ => {}
-                }
+            if !seen.insert(s) {
+                continue;
+            }
+            match self.kind_of(s)? {
+                Some(Kind::Function) => out.push(s),
+                Some(k) if k.is_slot() => queue.extend(
+                    self.edges(s, EdgeKind::Holds, false)?
+                        .into_iter()
+                        .map(|e| e.0),
+                ),
+                _ => {}
             }
         }
         Ok(out)
     }
 
-    fn target_items(&self, slot: i64) -> Result<Vec<Item>> {
-        let targets = self.targets(slot)?;
+    /// Breadth-first search over calls, independent of UI group limits.
+    /// A pointer assignment chain counts as one possible call, not N calls.
+    pub fn path(&self, from: i64, to: i64, indirect: bool) -> Result<Option<Vec<Hop>>> {
+        if self.kind_of(from)? != Some(Kind::Function) || self.kind_of(to)? != Some(Kind::Function)
+        {
+            return Ok(None);
+        }
+        let mut queue = VecDeque::from([from]);
+        let mut prev = HashMap::from([(from, (from, None))]);
+        while let Some(src) = queue.pop_front() {
+            if prev.contains_key(&to) {
+                break;
+            }
+            let mut visit = |dst, via| {
+                if let Entry::Vacant(e) = prev.entry(dst) {
+                    e.insert((src, via));
+                    queue.push_back(dst);
+                }
+            };
+            for (dst, _, _) in self.edges(src, EdgeKind::Call, false)? {
+                visit(dst, None);
+            }
+            if indirect {
+                for (slot, _, _) in self.edges(src, EdgeKind::CallVia, false)? {
+                    for dst in self.call_targets(src, slot)? {
+                        visit(dst, Some(slot));
+                    }
+                }
+            }
+        }
+        let mut path = Vec::new();
+        if prev.contains_key(&to) {
+            let mut site = self.conn.prepare_cached(
+                "SELECT file,line FROM occurrences
+                WHERE container=?1 AND symbol=?2 AND role & 4 != 0 ORDER BY file,start LIMIT 1",
+            )?;
+            let mut id = to;
+            let mut next = None;
+            let mut via = None;
+            loop {
+                let Some(sym) = self.sym(id)? else {
+                    return Ok(None);
+                };
+                let (file, line) = if let Some(target) = next {
+                    site.query_row([id, via.unwrap_or(target)], |r| Ok((r.get(0)?, r.get(1)?)))
+                        .optional()?
+                        .unwrap_or_default()
+                } else {
+                    (sym.file, sym.line)
+                };
+                path.push(Hop {
+                    sym,
+                    via: via.map(|s| self.sym(s)).transpose()?.flatten(),
+                    file,
+                    line,
+                });
+                if id == from {
+                    break;
+                }
+                next = Some(id);
+                (id, via) = prev[&id];
+            }
+            path.reverse();
+        }
+        Ok(Some(path))
+    }
+
+    fn target_items(&self, targets: Vec<i64>) -> Result<Vec<Item>> {
         let syms = self.syms(targets.iter().copied())?;
         let mut items: Vec<Item> = targets
             .into_iter()
@@ -354,6 +453,9 @@ impl<'a> Query<'a> {
             };
             let edges = self.edges(slot, EdgeKind::CallVia, true)?;
             for (caller, roles, count) in edges {
+                if !self.call_targets(caller, slot)?.contains(&id) {
+                    continue;
+                }
                 if let Some(s) = self.sym(caller)? {
                     let mut it = item(s, count, roles);
                     it.via = Some(slot_sym.clone());
@@ -385,7 +487,7 @@ impl<'a> Query<'a> {
         for (slot, roles, count) in self.edges(id, EdgeKind::CallVia, false)? {
             let Some(s) = self.sym(slot)? else { continue };
             let mut it = item(s, count, roles);
-            it.set_children(self.target_items(slot)?);
+            it.set_children(self.target_items(self.call_targets(id, slot)?)?);
             via.push(it);
         }
         sort_items(&mut via);
@@ -519,7 +621,7 @@ impl<'a> Query<'a> {
                 entry.children.push(item(fs.clone(), count, roles));
                 member.n += count;
             }
-            let targets = self.target_items(f)?;
+            let targets = self.target_items(self.targets(f)?)?;
             if !targets.is_empty() {
                 let mut p = item(fs.clone(), targets.len() as i64, 0);
                 p.set_children(targets);
@@ -570,10 +672,37 @@ impl<'a> Query<'a> {
     fn slot(&self, id: i64, n: &mut Neighborhood) -> Result<()> {
         n.incoming
             .push(self.plain("callers", "Called through by", id, EdgeKind::CallVia, true)?);
-        n.incoming
-            .push(self.plain("users", "Used by", id, EdgeKind::Use, true)?);
+        if n.symbol.kind == Kind::Field {
+            let mut groups: [Vec<Item>; 4] = Default::default();
+            for (src, roles, count) in self.edges(id, EdgeKind::Use, true)? {
+                let i = match (roles & role::READ != 0, roles & role::WRITE != 0) {
+                    (true, true) => 0,
+                    (false, true) => 1,
+                    (true, false) => 2,
+                    _ => 3,
+                };
+                if let Some(sym) = self.sym(src)? {
+                    groups[i].push(item(sym, count, roles));
+                }
+            }
+            for ((key, title), mut list) in [
+                ("updates", "Reads and writes"),
+                ("writers", "Writes"),
+                ("readers", "Reads"),
+                ("addresses", "Takes address"),
+            ]
+            .into_iter()
+            .zip(groups)
+            {
+                sort_items(&mut list);
+                n.incoming.push(Group::new(key, title, list));
+            }
+        } else {
+            n.incoming
+                .push(self.plain("users", "Used by", id, EdgeKind::Use, true)?);
+        }
 
-        let items = self.target_items(id)?;
+        let items = self.target_items(self.targets(id)?)?;
         n.outgoing
             .push(Group::new("targets", "May point to", items));
         if n.symbol.kind == Kind::Global {
@@ -626,13 +755,13 @@ impl<'a> Query<'a> {
     /// Where an edge happens in the source. `dst` may be a struct, in which
     /// case uses of any of its fields count.
     pub fn sites(&self, src: i64, dst: i64, holds: bool) -> Result<Vec<Site>> {
-        let mut rows: Vec<(i64, i64, i64, i64)> = Vec::new();
+        let mut rows: Vec<(i64, i64, i64, i64, u16)> = Vec::new();
         if holds {
             let mut st = self.conn.prepare_cached(
-                "SELECT DISTINCT file, line, start, 0 FROM assigns WHERE slot = ?1 AND value = ?2 ORDER BY file, start LIMIT 500",
+                "SELECT DISTINCT file, line, start, 0, 0 FROM assigns WHERE slot = ?1 AND value = ?2 ORDER BY file, start LIMIT 500",
             )?;
             for r in st.query_map([src, dst], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
             })? {
                 rows.push(r?);
             }
@@ -645,11 +774,11 @@ impl<'a> Query<'a> {
                 targets.extend(self.children_of(dst)?);
             }
             let mut st = self.conn.prepare_cached(
-                "SELECT DISTINCT file, line, start, len FROM occurrences WHERE symbol = ?1 AND container = ?2 ORDER BY file, start LIMIT 500",
+                "SELECT DISTINCT file, line, start, len, role FROM occurrences WHERE symbol = ?1 AND container = ?2 ORDER BY file, start LIMIT 500",
             )?;
             for t in targets {
                 for r in st.query_map([t, src], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
                 })? {
                     rows.push(r?);
                 }
@@ -660,7 +789,7 @@ impl<'a> Query<'a> {
 
         let mut texts: HashMap<i64, (String, Vec<u8>)> = HashMap::new();
         let mut out = Vec::new();
-        for (file, line, start, len) in rows {
+        for (file, line, start, len, roles) in rows {
             let (path, bytes) = match texts.entry(file) {
                 Entry::Occupied(e) => e.into_mut(),
                 Entry::Vacant(e) => {
@@ -674,6 +803,7 @@ impl<'a> Query<'a> {
                 }
             };
             out.push(Site {
+                roles,
                 file,
                 path: self.relative(path),
                 line,
@@ -901,5 +1031,75 @@ mod tests {
 
         let src = b"#  define current get_current()\n";
         assert_eq!(macro_body_names(src, 1, "current"), ["get_current"]);
+    }
+}
+
+#[cfg(test)]
+mod navigation {
+    use super::*;
+    use crate::{compdb, db, indexer};
+    #[test]
+    fn routes_and_access_modes() {
+        let root = std::env::temp_dir().join(format!("callmap-route-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let root = compdb::canonical(&root).unwrap();
+        std::fs::write(
+            root.join("route.c"),
+            r#"
+struct ops {void (*run)(void); int state; int *ptr;};
+void a(void) {}
+void b(void) {}
+const struct ops left={.run=a}, right={.run=b};
+void update(struct ops *p){p->state++; *p->ptr=2;}
+void write_state(struct ops *p){p->state=4;}
+int read_state(struct ops *p){return p->state;}
+void via(void){left.run();}
+void callback(void (*cb)(void)){cb();}
+void loop(void){loop(); via();}
+void start(void){loop(); via(); callback(a);}
+"#,
+        )
+        .unwrap();
+        let db = root.join("index.db");
+        indexer::run(
+            compdb::guess(&root),
+            &indexer::Options {
+                root: root.clone(),
+                db: db.clone(),
+                jobs: 1,
+                verbose: false,
+            },
+        )
+        .unwrap();
+        let conn = db::open_ro(&db).unwrap();
+        let q = Query::new(&conn, &root);
+        let id = |name: &str| {
+            conn.query_row("SELECT id FROM symbols WHERE name=?1", [name], |r| r.get(0))
+                .unwrap()
+        };
+        let route = |a: &str, b: &str, indirect| q.path(id(a), id(b), indirect).unwrap().unwrap();
+        assert_eq!(route("start", "start", false).len(), 1);
+        assert!(route("loop", "a", false).is_empty());
+        assert!(route("loop", "b", true).is_empty());
+        assert_eq!(route("start", "via", false).len(), 2);
+        let p = route("loop", "a", true);
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[1].via.as_ref().unwrap().name, "run");
+        assert_eq!(p[1].line, Some(9));
+        assert_eq!(route("callback", "a", true).len(), 2);
+        assert!(q.path(id("state"), id("a"), false).unwrap().is_none());
+        let groups = |name: &str| {
+            q.neighborhood(id(name))
+                .unwrap()
+                .unwrap()
+                .incoming
+                .into_iter()
+                .map(|g| g.key)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(groups("state"), ["updates", "writers", "readers"]);
+        assert_eq!(groups("ptr"), ["readers"]);
+        drop(conn);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

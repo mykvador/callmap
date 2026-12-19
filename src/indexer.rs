@@ -50,24 +50,46 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
 
     let (mut jobs, wiped) = plan(&conn, &units).map_err(sql)?;
     let mut reindexed = 0;
+    let mut ambiguous: HashSet<String> = serde_json::from_str(
+        &conn
+            .query_row(
+                "SELECT coalesce((SELECT value FROM meta WHERE key='ambiguous'), '[]')",
+                [],
+                |r| r.get::<_, String>(0),
+            )
+            .map_err(sql)?,
+    )
+    .map_err(|e| e.to_string())?;
     let mut failed = Vec::new();
     let mut with_errors = 0;
     let mut parsed = Vec::new();
     let mut progress = Progress::new(jobs.len(), opts.verbose);
     // A header whose owner stopped including it (or vanished) would sit
     // unwalked forever; hand it to some unit that still includes it.
-    for _ in 0..4 {
-        if jobs.is_empty() {
-            break;
+    let mut rounds = 0;
+    if wiped {
+        loop {
+            if jobs.is_empty() {
+                jobs = reconcile_definitions(&conn, &mut ambiguous).map_err(sql)?;
+                if jobs.is_empty() {
+                    break;
+                }
+                progress.total += jobs.len();
+            }
+            rounds += 1;
+            if rounds > 16 {
+                return Err("unstable header ownership or definitions".into());
+            }
+            reindexed += jobs.len();
+            parsed.extend(jobs.iter().map(|j| j.id));
+            let mut claims = claims(&conn).map_err(sql)?;
+            claims.ambiguous.clone_from(&ambiguous);
+            let round = parse(&lib, &conn, &jobs, claims, opts, &mut progress).map_err(sql)?;
+            failed.extend(round.failed);
+            with_errors += round.with_errors;
+            jobs = adopt_orphans(&conn, &opts.root).map_err(sql)?;
+            progress.total += jobs.len();
         }
-        reindexed += jobs.len();
-        parsed.extend(jobs.iter().map(|j| j.id));
-        let claims = claims(&conn).map_err(sql)?;
-        let round = parse(&lib, &conn, &jobs, claims, opts, &mut progress).map_err(sql)?;
-        failed.extend(round.failed);
-        with_errors += round.with_errors;
-        jobs = adopt_orphans(&conn, &units, &opts.root).map_err(sql)?;
-        progress.total += jobs.len();
     }
     progress.finish();
 
@@ -322,6 +344,42 @@ fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// A declaration alone cannot tell us which binary it belongs to.
+/// Revisit only defining units when a name changes between unique and
+/// ambiguous. A third unit's prototype stays unresolved until unique again.
+fn reconcile_definitions(
+    conn: &Connection,
+    old: &mut HashSet<String>,
+) -> rusqlite::Result<Vec<Job>> {
+    let mut st = conn.prepare(
+        "SELECT s.name FROM occurrences o INDEXED BY definitions JOIN symbols s ON s.id=o.symbol
+         WHERE o.role & 1 != 0 AND s.kind=1 AND s.flags & 1 = 0
+         GROUP BY s.name HAVING min(o.file) != max(o.file)",
+    )?;
+    let current: HashSet<String> = st
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if *old == current {
+        return Ok(vec![]);
+    }
+    let mut ids = HashSet::new();
+    let mut st = conn.prepare(
+        "SELECT o.unit FROM symbols s JOIN occurrences o ON o.symbol=s.id
+        WHERE s.name=?1 AND s.kind=1 AND s.flags & 1=0 AND o.role & 1 != 0",
+    )?;
+    for name in old.symmetric_difference(&current) {
+        for id in st.query_map([name], |r| r.get::<_, i64>(0))? {
+            ids.insert(id?);
+        }
+    }
+    *old = current;
+    conn.execute(
+        "INSERT OR REPLACE INTO meta VALUES('ambiguous', ?1)",
+        [serde_json::to_string(old).unwrap()],
+    )?;
+    requeue(conn, ids)
+}
+
 /// Units in path order, the order that decides who owns a header.
 fn ranks(conn: &Connection) -> rusqlite::Result<HashMap<u32, u32>> {
     let mut st = conn.prepare("SELECT id FROM units ORDER BY file, args")?;
@@ -359,7 +417,7 @@ fn claims(conn: &Connection) -> rusqlite::Result<Claims> {
 
 /// Guarded headers that were walked once but have no owner now. For each,
 /// pick the first unit that still includes it and queue it for a full reparse.
-fn adopt_orphans(conn: &Connection, units: &[Unit], root: &Path) -> rusqlite::Result<Vec<Job>> {
+fn adopt_orphans(conn: &Connection, root: &Path) -> rusqlite::Result<Vec<Job>> {
     let rank = ranks(conn)?;
     let mut first: HashMap<String, (u32, i64)> = HashMap::new();
     {
@@ -383,6 +441,10 @@ fn adopt_orphans(conn: &Connection, units: &[Unit], root: &Path) -> rusqlite::Re
     if picked.is_empty() {
         return Ok(Vec::new());
     }
+    requeue(conn, picked)
+}
+
+fn requeue(conn: &Connection, picked: HashSet<i64>) -> rusqlite::Result<Vec<Job>> {
     conn.execute_batch("BEGIN")?;
     wipe(conn, &picked)?;
     conn.execute_batch("COMMIT")?;
@@ -392,7 +454,7 @@ fn adopt_orphans(conn: &Connection, units: &[Unit], root: &Path) -> rusqlite::Re
     for &id in &picked {
         let (file, args): (String, String) = st.query_row([id], |r| Ok((r.get(1)?, r.get(2)?)))?;
         let args: Vec<String> = args.split('\u{1f}').map(str::to_owned).collect();
-        if units.iter().any(|u| u.file == Path::new(&file)) {
+        {
             jobs.push(Job {
                 id,
                 file: PathBuf::from(file),

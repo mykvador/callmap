@@ -3,7 +3,7 @@
 
 #![allow(non_upper_case_globals)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -27,6 +27,7 @@ pub struct Symbol {
 
 #[derive(Clone, Copy)]
 pub struct Occurrence {
+    pub receiver: u32,
     pub start: u32,
     pub len: u32,
     pub line: u32,
@@ -75,6 +76,7 @@ pub struct TuFacts {
 /// A unit that sorts earlier takes a header over even after another one
 /// walked it; the writer then drops the loser's facts for it.
 pub struct Claims {
+    pub ambiguous: HashSet<String>,
     owners: Mutex<HashMap<String, u32>>,
     /// Position of each unit in path order.
     rank: HashMap<u32, u32>,
@@ -91,6 +93,7 @@ impl Claims {
         floor: HashMap<String, u32>,
     ) -> Claims {
         Claims {
+            ambiguous: HashSet::new(),
             owners: Mutex::new(owners),
             rank,
             floor,
@@ -301,6 +304,7 @@ impl Extractor<'_> {
             ident_len(text, start)
         };
         self.files[slot].occurrences.push(Occurrence {
+            receiver: NONE,
             start: at.offset,
             len: len as u32,
             line: at.line,
@@ -345,7 +349,7 @@ impl Extractor<'_> {
             Some(k) => k,
             None => return NONE,
         };
-        let (usr, name, parent) = match kind {
+        let (mut usr, name, parent) = match kind {
             Kind::Param => {
                 let func = c.semantic_parent();
                 let index = (0..func.arg_count().max(0) as u32).find(|&i| func.arg(i).same(c));
@@ -374,6 +378,21 @@ impl Extractor<'_> {
         };
         if usr.is_empty() {
             return NONE;
+        }
+        // Clang's internal USRs contain only the basename. Two drivers
+        // named init.c in different directories must not share callbacks.
+        // Keep external declarations shared unless the definition is
+        // visible here and more than one implementation exists.
+        let anchor = match kind {
+            Kind::Function | Kind::Global if c.is_static() => Some(c),
+            Kind::Function if self.claims.ambiguous.contains(&name) => c.definition(),
+            Kind::Local | Kind::Field => Some(c),
+            _ => None,
+        };
+        if let Some(loc) = anchor.and_then(Cursor::location) {
+            let path = self.path_of(loc.file);
+            usr.push('#');
+            usr.push_str(&self.paths[path as usize]);
         }
         if let Some(&id) = self.by_usr.get(&usr) {
             if kind == Kind::Param && preferred_name(&name, &self.symbols[id as usize].name) {
@@ -577,7 +596,9 @@ impl Extractor<'_> {
                     | CXUnaryOperator_PreInc
                     | CXUnaryOperator_PreDec => role::READ | role::WRITE,
                     CXUnaryOperator_AddrOf => role::ADDR,
-                    CXUnaryOperator_Deref => ctx.role,
+                    CXUnaryOperator_Deref if ctx.role & role::CALL != 0 => role::CALL,
+                    // *obj->ptr = v reads the pointer and writes the pointee.
+                    CXUnaryOperator_Deref => role::READ,
                     _ => role::READ,
                 };
                 let slot = if c.unary_op() == CXUnaryOperator_AddrOf {
@@ -677,6 +698,27 @@ impl Extractor<'_> {
             }
             k if k.is_slot() => {
                 self.occur(loc, &name, id, ctx.role, ctx.container);
+                // A direct call on a named, immutable dispatch table
+                // can only use the initializer for that particular table.
+                if calling && kind == Kind::Field {
+                    let base = c
+                        .children()
+                        .first()
+                        .copied()
+                        .and_then(strip)
+                        .filter(|e| e.kind() == CXCursor_DeclRefExpr)
+                        .and_then(Cursor::referenced)
+                        .filter(|d| d.kind() == CXCursor_VarDecl && d.const_record());
+                    if let Some(d) = base {
+                        let receiver = self.symbol(d);
+                        if receiver != NONE && self.symbols[receiver as usize].kind == Kind::Global
+                        {
+                            if let Some(i) = self.slot_for(loc.file) {
+                                self.files[i].occurrences.last_mut().unwrap().receiver = receiver;
+                            }
+                        }
+                    }
+                }
                 if !calling && ctx.slot != NONE && c.is_function_pointer() {
                     self.assign(Some(loc), ctx.slot, id, ctx.container);
                 }
@@ -700,7 +742,12 @@ impl Extractor<'_> {
 
         for (i, arg) in args.iter().enumerate() {
             let slot = match target {
-                Some(decl) if target_id != NONE && arg.is_function_pointer() => {
+                Some(decl)
+                    if target_id != NONE
+                        && arg.is_function_pointer()
+                        && i < decl.arg_count().max(0) as usize
+                        && decl.arg(i as u32).is_function_pointer() =>
+                {
                     self.param_slot(target_id, i as u32, decl)
                 }
                 _ => NONE,
@@ -848,6 +895,7 @@ impl Extractor<'_> {
             return;
         };
         self.files[slot].occurrences.push(Occurrence {
+            receiver: NONE,
             start: start as u32,
             len: len as u32,
             line: loc.line,

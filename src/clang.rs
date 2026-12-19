@@ -336,6 +336,13 @@ impl Cursor {
         }
     }
 
+    pub fn const_record(self) -> bool {
+        unsafe {
+            let ty = clang_getCanonicalType(clang_getCursorType(self.0));
+            ty.kind == CXType_Record && clang_isConstQualifiedType(ty) != 0
+        }
+    }
+
     pub fn type_kind(self) -> CXTypeKind {
         unsafe { clang_getCanonicalType(clang_getCursorType(self.0)).kind }
     }

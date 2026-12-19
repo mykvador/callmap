@@ -92,6 +92,40 @@ jobs:
           if ($callees -notcontains 'swtch') { throw "scheduler does not reach swtch" }
           Stop-Process $server
 
+      - name: Open it from Explorer
+        shell: pwsh
+        run: |
+          Set-Location $env:USERPROFILE
+          Set-Content -Encoding ascii answer.txt "$env:USERPROFILE\xv6-riscv"
+          # A window of its own, like a double click: callmap is alone in its
+          # console, so it asks for a folder instead of printing usage.
+          $app = Start-Process .\callmap\bin\callmap.exe -PassThru `
+            -RedirectStandardInput answer.txt -RedirectStandardOutput explorer.txt
+          $picker = $null
+          for ($i = 0; $i -lt 60 -and -not $picker; $i++) {
+            Start-Sleep 1
+            $picker = Get-CimInstance Win32_Process -Filter "ParentProcessId = $($app.Id) AND Name = 'powershell.exe'"
+          }
+          if (-not $picker) { Get-Content explorer.txt; throw "the folder picker never started" }
+          $title = ''
+          for ($i = 0; $i -lt 30 -and -not $title; $i++) {
+            Start-Sleep 1
+            $title = (Get-Process -Id $picker.ProcessId -ErrorAction SilentlyContinue).MainWindowTitle
+          }
+          "picker window: '$title'"
+          if (-not $title) { throw "the folder picker showed no window" }
+          # Closing the picker leaves the typed answer, which points at xv6.
+          Stop-Process -Id $picker.ProcessId
+          $overview = $null
+          for ($i = 0; $i -lt 60 -and -not $overview; $i++) {
+            Start-Sleep 1
+            try { $overview = Invoke-RestMethod http://127.0.0.1:7461/api/overview } catch {}
+          }
+          Get-Content explorer.txt
+          if (-not $overview -or $overview.name -ne 'xv6-riscv') { throw "the map did not come up" }
+          "served $($overview.name) with $($overview.counts.function) functions"
+          Stop-Process $app
+
   release:
     needs: try
     runs-on: ubuntu-24.04

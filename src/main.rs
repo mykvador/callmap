@@ -1,6 +1,8 @@
 mod clang;
 mod compdb;
 mod db;
+#[cfg(windows)]
+mod explorer;
 mod extract;
 mod indexer;
 mod model;
@@ -59,6 +61,10 @@ struct IndexArgs {
 }
 
 fn main() -> ExitCode {
+    #[cfg(windows)]
+    if std::env::args_os().len() == 1 && explorer::own_console() {
+        return explorer::run();
+    }
     let cli = Cli::parse();
     let result = match cli.command {
         Command::Index(args) => index(&args),
@@ -128,7 +134,7 @@ fn open(args: OpenArgs) -> Result<(), String> {
     let app = server::App::load(root, db)?;
     let (server, addr) = server::bind(&args.host, args.port)?;
     let url = format!("http://{addr}/");
-    eprintln!("serving on {url}");
+    eprintln!("serving on {url}, press Ctrl+C to stop");
     if !args.no_browser {
         launch_browser(&url);
     }

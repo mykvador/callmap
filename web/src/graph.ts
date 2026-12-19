@@ -1,4 +1,5 @@
 import type { Group, Item, Neighborhood, Sym } from "./api.ts";
+import { role } from "./api.ts";
 import { h, svg, perFrame } from "./dom.ts";
 import { access, basename, kindName, label, signature } from "./names.ts";
 
@@ -7,6 +8,7 @@ export type Edge = {
   dst: number;
   holds: boolean;
   target?: number;
+  mask?: number;
 };
 
 export type Actions = {
@@ -41,6 +43,15 @@ export function edgeOf(group: Group, incoming: boolean, center: Sym, item: Item,
     }
   }
   switch (group.key) {
+    case "callers":
+      return { src: id, dst: center.id, holds: false, mask: role.CALL };
+    case "callees":
+    case "indirect_callees":
+      return { src: center.id, dst: id, holds: false, mask: role.CALL };
+    case "address":
+      return { src: id, dst: center.id, holds: false, mask: role.ADDR };
+    case "references":
+      return { src: center.id, dst: id, holds: false, mask: role.ADDR };
     case "indirect_callers":
       return item.via ? { src: id, dst: item.via.id, target: center.id, holds: false } : null;
     case "stored":

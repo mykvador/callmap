@@ -608,7 +608,14 @@ impl<'a> Query<'a> {
         Ok(())
     }
 
-    pub fn sites(&self, src: i64, dst: i64, holds: bool, target: Option<i64>) -> Result<Vec<Site>> {
+    pub fn sites(
+        &self,
+        src: i64,
+        dst: i64,
+        holds: bool,
+        target: Option<i64>,
+        mask: u16,
+    ) -> Result<Vec<Site>> {
         let mut rows: Vec<(i64, i64, i64, i64, u16)> = Vec::new();
         if let Some(target) = target {
             let mut walk = calls::Walk::new(self, true);
@@ -633,10 +640,12 @@ impl<'a> Query<'a> {
                 targets.extend(self.children_of(dst)?);
             }
             let mut st = self.conn.prepare_cached(
-                "SELECT DISTINCT file, line, start, len, role FROM occurrences WHERE symbol = ?1 AND container = ?2 ORDER BY file, start LIMIT 500",
+                "SELECT DISTINCT file,line,start,len,role FROM occurrences
+                 WHERE symbol=?1 AND container=?2 AND (?3=0 OR role & ?3!=0)
+                 ORDER BY file,start LIMIT 500",
             )?;
             for t in targets {
-                for r in st.query_map([t, src], |r| {
+                for r in st.query_map(params![t, src, mask], |r| {
                     Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
                 })? {
                     rows.push(r?);
@@ -938,6 +947,7 @@ void top(void){entry();}
 void use_field(struct ops *p){update(p); write_state(p);}
 void also(void){a();}
 void tie(void){via(); also();}
+void stores_and_calls(void){callback(a); a();}
 "#,
         )
         .unwrap();
@@ -1008,10 +1018,18 @@ void tie(void){via(); also();}
             5
         );
         let sites = q
-            .sites(id("same_slot"), id("run"), false, Some(id("b")))
+            .sites(id("same_slot"), id("run"), false, Some(id("b")), 0)
             .unwrap();
         assert_eq!(sites.len(), 1);
         assert_eq!(sites[0].line, 17);
+        let mixed = |mask| {
+            q.sites(id("stores_and_calls"), id("a"), false, None, mask)
+                .unwrap()
+        };
+        assert_eq!(mixed(0).len(), 2);
+        assert_eq!(mixed(role::CALL).len(), 1);
+        assert_eq!(mixed(role::ADDR).len(), 1);
+        assert!(mixed(role::ADDR)[0].start < mixed(role::CALL)[0].start);
         let map = q.neighborhood(id("b")).unwrap().unwrap();
         let callers = &map
             .incoming

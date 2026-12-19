@@ -253,7 +253,15 @@ fn api(
                 return Ok(None);
             };
             let sites = query
-                .sites(src, dst, q.contains_key("holds"), id("target"))
+                .sites(
+                    src,
+                    dst,
+                    q.contains_key("holds"),
+                    id("target"),
+                    id("mask")
+                        .and_then(|m| u16::try_from(m).ok())
+                        .unwrap_or_default(),
+                )
                 .map_err(|e| e.to_string())?;
             Ok(Some(to_json(&sites)?))
         }

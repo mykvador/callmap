@@ -91,3 +91,10 @@ test("DOT keeps duplicates distinct and escapes file names", () => {
   assert.ok(data.includes('driver \\"b\\".c'));
   assert.equal((data.match(/n1 -> n[23]/g) ?? []).length, 2);
 });
+
+test("a call and taking an address keep separate source filters", () => {
+  const n = calls(1, 2);
+  n.outgoing.push({ key: "references", items: [{ ...item(2), roles: 32 }] });
+  const view = graph([n], [[1, [0, 5]]]);
+  assert.deepEqual([...view.links.values()].map(link => link.edge.mask).sort((a, b) => a - b), [4, 32]);
+});

@@ -423,7 +423,7 @@ async function showSites(edge: Edge, from: Sym, to: Sym, node: HTMLElement) {
   const epoch = state.epoch;
   let list;
   try {
-    list = await api.sites(edge.src, edge.dst, edge.holds, edge.target);
+    list = await api.sites(edge.src, edge.dst, edge.holds, edge.target, edge.mask);
   } catch (e) {
     failed(e);
     return;

@@ -33,6 +33,10 @@ export async function get(path) {
     const routes=(snapshot[key]?.routes || []).filter(path => path.every(hop => !skip.has(hop.sym.id)));
     return endpoint === "path" ? routes[0] || [] : {routes,limited:false};
   }
-  if (endpoint === "sites") return [];
+  if (endpoint === "sites") {
+    const mask = Number(q.get("mask"));
+    const sites = snapshot[path.split("&mask=")[0]] || [];
+    return sites.filter(site => !mask || site.roles & mask);
+  }
   throw new NotFound(path);
 }

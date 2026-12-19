@@ -41,7 +41,8 @@ jobs:
           python-version: '3.12'
       - uses: Swatinem/rust-cache@v2
       - name: Install libclang and the resource headers for LLVM 18
-        run: python -m pip install --only-binary=:all: --no-deps --target vendor libclang==18.1.1 ziglang==0.13.0
+        run: >-
+          python -m pip install --only-binary=:all: --no-deps --target vendor libclang==18.1.1 ziglang==0.13.0
       - name: Test the indexer
         env:
           LIBCLANG_PATH: ${{ github.workspace }}/vendor/clang/native

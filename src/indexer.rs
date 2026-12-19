@@ -40,6 +40,7 @@ pub struct Timings {
     parse: f64,
     ownership: f64,
     reconcile: f64,
+    garbage: f64,
     symbols: f64,
     edges: f64,
     commit: f64,
@@ -130,17 +131,25 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     progress.finish();
 
     let mut finish = || -> rusqlite::Result<(usize, i64, i64)> {
-        conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES ('generation',lower(hex(randomblob(12))))",[])?;
+        conn.execute(
+            "INSERT OR IGNORE INTO meta(key,value) VALUES ('generation',lower(hex(randomblob(12))))",
+            [],
+        )?;
         let commands = opts
             .compdb
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_default();
-        conn.execute("INSERT INTO meta(key,value) VALUES('compdb',?1)
-                      ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",[commands])?;
+        conn.execute(
+            "INSERT INTO meta(key,value) VALUES('compdb',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
+            [commands],
+        )?;
         if wiped {
             let now = Instant::now();
             db::collect_garbage(&conn, full)?;
+            timings.garbage = now.elapsed().as_secs_f64();
+            let now = Instant::now();
             db::place_symbols(&conn, full)?;
             timings.symbols = now.elapsed().as_secs_f64();
             let now = Instant::now();

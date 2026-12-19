@@ -37,6 +37,7 @@ def benchmark(binary, root):
     print("No changes", warm, flush=True)
     assert warm["parsed"] == 0
     edits = []
+    timings = []
     original = sample.read_bytes()
     try:
         for i in range(3):
@@ -49,6 +50,7 @@ def benchmark(binary, root):
             added = run(binary, root, "path", "callmap_entry", function)
             assert len(added["routes"][0]) == 2
             edits.append(edit["wall_seconds"])
+            timings.append(edit["timings"])
     finally:
         sample.write_bytes(original)
     restored = index()
@@ -56,6 +58,14 @@ def benchmark(binary, root):
         assert first[key] == restored[key], (key, first[key], restored[key])
     route = run(binary, root, "path", "vfs_write", "new_sync_write")
     assert len(route["routes"][0]) == 2
+    writers = run(binary, root, "impact", "file.f_pos", "--access", "write", "--depth", "1")
+    assert writers["immediate"] > 0
+    writer = writers["rows"][0]
+    start = "#" + str(writer["sym"]["id"])
+    access = run(binary, root, "path", start, "file.f_pos", "--access", "write")["routes"][0]
+    assert len(access) == 2 and access[0]["access"] & 16
+    assert access[0]["line"] == writer["site"]["line"]
+    print("Field write", access[0]["sym"]["name"], access[0]["path"], access[0]["line"])
     print("Route", [hop["sym"]["name"] for hop in route["routes"][0]])
     print("Median edit including process startup", statistics.median(edits), "s")
     return {
@@ -63,6 +73,8 @@ def benchmark(binary, root):
         "first": first,
         "warm": warm,
         "edit_seconds": edits,
+        "edit_timings": timings,
+        "f_pos_writers": writers["immediate"],
         "route_seconds": route["wall_seconds"],
         "diagnostics": doctor,
     }

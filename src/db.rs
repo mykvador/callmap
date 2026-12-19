@@ -101,7 +101,8 @@ pub fn open_rw(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = OFF;
+         PRAGMA synchronous = NORMAL;
+         PRAGMA mmap_size = 1073741824;
          PRAGMA cache_size = -262144;
          PRAGMA temp_store = MEMORY;",
     )?;
@@ -520,10 +521,13 @@ pub fn rebuild_edges(conn: &Connection, full: bool) -> Result<usize> {
 }
 
 pub fn place_symbols(conn: &Connection, everything: bool) -> Result<usize> {
-    let from = if everything {
-        "occurrences o"
+    let (from, scope) = if everything {
+        ("occurrences o", "")
     } else {
-        "placed t CROSS JOIN occurrences o ON o.symbol = t.symbol"
+        (
+            "placed t CROSS JOIN occurrences o ON o.symbol = t.symbol",
+            "AND symbols.id IN (SELECT symbol FROM placed)",
+        )
     };
     conn.execute(
         &format!(
@@ -533,14 +537,16 @@ pub fn place_symbols(conn: &Connection, everything: bool) -> Result<usize> {
                             PARTITION BY o.symbol
                             ORDER BY o.role & ?1 = 0, f.path, o.start
                         ) AS n
-                 FROM {from} JOIN files f ON f.id = o.file
+                 FROM {from} CROSS JOIN files f ON f.id = o.file
                  WHERE o.role & ?2 != 0
              )
              UPDATE symbols SET
                  file = first.file, line = first.line, start = first.start,
                  flags = CASE WHEN first.defined THEN flags | ?3 ELSE flags & ?4 END
              FROM first
-             WHERE first.symbol = symbols.id AND first.n = 1"
+             WHERE first.symbol = symbols.id AND first.n = 1 {scope}
+               AND (symbols.file IS NOT first.file OR symbols.line IS NOT first.line
+                    OR symbols.start IS NOT first.start OR (symbols.flags & ?3 != 0) != first.defined)"
         ),
         params![
             role::DEF,
@@ -553,9 +559,15 @@ pub fn place_symbols(conn: &Connection, everything: bool) -> Result<usize> {
 
 pub fn collect_garbage(conn: &Connection, full: bool) -> Result<()> {
     if !full {
-        conn.execute_batch("WITH RECURSIVE ancestors(id) AS (
-            SELECT symbol FROM touched UNION SELECT parent FROM symbols s JOIN ancestors a ON s.id=a.id WHERE parent IS NOT NULL)
-            INSERT OR IGNORE INTO touched SELECT id FROM ancestors;")?;
+        conn.execute_batch(
+            "WITH RECURSIVE ancestors(id) AS (
+                 SELECT symbol FROM touched
+                 UNION
+                 SELECT s.parent FROM ancestors a CROSS JOIN symbols s
+                 WHERE s.id = a.id AND s.parent IS NOT NULL
+             )
+             INSERT OR IGNORE INTO touched SELECT id FROM ancestors;",
+        )?;
     }
     let mut del = conn.prepare(&format!(
         "DELETE FROM symbols WHERE {}

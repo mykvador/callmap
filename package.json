@@ -1,7 +1,9 @@
 {
   "private": true,
+  "type": "module",
   "scripts": {
-    "check": "tsc -p web"
+    "check": "tsc -p web",
+    "test": "node --test tests/*.test.mjs"
   },
   "devDependencies": {
     "typescript": "^7.1.2"

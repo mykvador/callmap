@@ -4,6 +4,8 @@ import { CodeView } from "./code.js";
 import { h } from "./dom.js";
 import { Files } from "./files.js";
 import { Graph } from "./graph.js";
+import { Canvas, initial } from "./canvas.js";
+import { tool, icon } from "./icons.js";
 import { access, kindName, label } from "./names.js";
 import { overview } from "./overview.js";
 import { impactView } from "./impact.js";
@@ -55,14 +57,87 @@ const files = new Files(ui.files, (entry) => {
   go(entry[1]);
   showSource("code");
 });
-const graph = new Graph(ui.map, {
+/** @type {import("./graph.js").Actions} */
+const actions = {
   go: (id) => go(id),
   open: (sym) => {
     if (sym.file != null) openFile(sym.file, sym.kind === "file" ? 0 : sym.line ?? 0, sym.id);
     showSource("code");
   },
   sites: (edge, from, to, node) => showSites(edge, from, to, node),
-});
+};
+const graph = new Graph(ui.map, actions);
+/** @type {Canvas | undefined} */
+let canvas;
+/** @type {Map<number,import("./canvas.js").Scene>} */
+const scenes=new Map();
+/** @type {boolean|undefined} */
+let preferDetails;
+
+function leaveMap() {
+  canvas?.close();
+  canvas=undefined;
+  graph.resize.disconnect();
+  ui.map.classList.remove("mapping");
+}
+
+/** @param {api.Neighborhood} n @param {boolean} [details] */
+function drawSymbol(n,details=preferDetails ?? (n.symbol.kind==="file")) {
+  leaveMap();
+  const s=n.symbol;
+  const bar=h("div",{class:"map-bar"});
+  const tabs=h("div",{class:"view-switch"});
+  for(const mode of [false,true]) {
+    const title=mode ? "Details" : "Graph";
+    const button=tool(mode ? "list" : "graph",title,()=>{
+      preferDetails=mode;
+      hideSites();
+      drawSymbol(n,mode);
+    },title);
+    button.setAttribute("aria-pressed",String(details===mode));
+    tabs.append(button);
+  }
+  bar.append(tabs);
+  if(["function","field","global"].includes(s.kind)) {
+    const impact=tool("impact","Impact",()=>location.hash="#/impact/"+s.id+"/3/0","Impact");
+    impact.classList.add("map-impact");
+    bar.append(impact);
+  }
+  bar.append(h("span",{class:"bar-gap"}));
+  ui.map.scrollTop=0;
+  ui.map.scrollLeft=0;
+  if(details) {
+    graph.show(n);
+    ui.map.prepend(bar);
+  } else {
+    const scene=scenes.get(s.id) ?? initial(s.id);
+    scenes.delete(s.id);
+    scenes.set(s.id,scene);
+    if (scenes.size>60) scenes.delete(scenes.keys().next().value ?? -1);
+    canvas=new Canvas(n,actions,scene);
+    ui.map.classList.add("mapping");
+    ui.map.replaceChildren(bar,canvas.panel);
+    canvas.restore().catch(failed);
+    bar.append(tool("reset","Reset layout",()=>canvas?.reset()),canvas.download);
+  }
+  const wide=tool("expand","Expand map",()=>{
+    ui.panes.classList.toggle("wide");
+    syncWide();
+  });
+  wide.classList.add("wide-toggle");
+  bar.append(wide);
+  syncWide();
+}
+
+function syncWide() {
+  const button=ui.map.querySelector(".wide-toggle");
+  const wide=ui.panes.classList.contains("wide");
+  if(!button)return;
+  const title=wide ? "Show source pane" : "Expand map";
+  button.setAttribute("title",title);
+  button.setAttribute("aria-label",title);
+  button.replaceChildren(icon(wide ? "shrink" : "expand"));
+}
 
 search(
   /** @type {HTMLInputElement} */ ($("q")),
@@ -120,6 +195,8 @@ function hashSymbol() {
 }
 
 function route() {
+  leaveMap();
+  if(hashSymbol()==null) ui.panes.classList.remove("wide");
   ui.panes.dataset.show="map";
   syncTabs();
   const impact=/^#\/impact\/(\d+)\/(\d+)\/([01])$/.exec(location.hash);
@@ -219,7 +296,7 @@ async function showSymbol(id) {
     saveTrail();
     renderTrail();
     hideSites();
-    graph.show(n);
+    drawSymbol(n);
     document.title = `${label(s, true)} - ${state.projectName || "callmap"}`;
     if (s.file != null) {
       await openFile(s.file, s.kind === "file" ? 0 : s.line ?? 0, id);
@@ -295,6 +372,7 @@ function renderTrail() {
  */
 async function showSites(edge, from, to, node) {
   graph.light(node);
+  const request=++siteRequest;
   const epoch = state.epoch;
   let list;
   try {
@@ -303,7 +381,8 @@ async function showSites(edge, from, to, node) {
     failed(e);
     return;
   }
-  if (epoch !== state.epoch) return;
+  if (epoch !== state.epoch || request!==siteRequest) return;
+  showSource("code");
 
   const close = h("button", { onclick: () => hideSites() }, "Close");
   const what = edge.holds
@@ -355,7 +434,9 @@ async function showSites(edge, from, to, node) {
   open(0);
 }
 
+let siteRequest=0;
 function hideSites() {
+  siteRequest++;
   ui.sites.hidden = true;
   ui.sites.replaceChildren();
   graph.light(null);
@@ -375,6 +456,8 @@ function showPane(pane) {
 
 /** On a phone, switches from the map to the source. @param {"code" | "files"} pane */
 function showSource(pane) {
+  ui.panes.classList.remove("wide");
+  syncWide();
   showPane(pane);
   if (narrow.matches) {
     ui.panes.dataset.show = "code";
@@ -504,6 +587,7 @@ $("clear").onclick = () => {
   renderTrail();
 };
 document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && ui.panes.classList.contains("wide")) {ui.panes.classList.remove("wide");syncWide();}
   if (event.key === "Escape" && !menu.hidden) {menuOpen(false); trigger.focus();}
   if (event.key.toLowerCase() === "p" && !event.metaKey && !event.altKey && !event.ctrlKey &&
     !(event.target instanceof HTMLInputElement)) $("trace").click();

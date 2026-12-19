@@ -41,7 +41,7 @@ const WIRE = {
  * @param {Item} [parent]
  * @returns {Edge | null}
  */
-function edgeOf(group, incoming, center, item, parent) {
+export function edgeOf(group, incoming, center, item, parent) {
   const id = item.sym.id;
   if (parent) {
     switch (group.key) {

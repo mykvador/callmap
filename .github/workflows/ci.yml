@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm ci && npm run check
+      - run: npm ci && npm run check && npm test
 
   windows:
     runs-on: windows-2022

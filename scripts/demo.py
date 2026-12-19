@@ -79,7 +79,10 @@ def inline(mime, raw):
 
 def bundle(data, route):
     html = (WEB / "index.html").read_text(encoding="utf8")
-    css = (WEB / "style.css").read_text(encoding="utf8")
+    links = re.findall(r'<link rel="stylesheet" href="([\w.-]+\.css)">', html)
+    css = "\n".join((WEB / sheet).read_text(encoding="utf8") for sheet in links)
+    for sheet in links[1:]:
+        html = html.replace(f'<link rel="stylesheet" href="{sheet}">', "")
     for font in (WEB / "fonts").glob("*.woff2"):
         css = css.replace("fonts/" + font.name, inline("font/woff2", font.read_bytes()))
     css += "\n/* " + (WEB / "fonts/OFL.txt").read_text(encoding="utf8") + " */"

@@ -1,4 +1,5 @@
 import argparse
+import json
 import shutil
 import subprocess
 import tempfile
@@ -99,6 +100,10 @@ def check_watch(page, url, root):
     expect(page.locator(".vertex .node-name", has_text="on_event")).to_have_count(0)
     assert page.evaluate("window.loadedOnce")
     expect(page.locator(".scale")).to_have_text(zoom)
+    choose(page, "q", "after_save")
+    expect(page.locator(".vertex.root .node-name")).to_have_text("after_save")
+    results = page.request.get(url + "api/search?q=on_event").json()
+    assert all(hit["name"] != "on_event" for hit in results)
 
 
 def test(browser, url, root=None):
@@ -126,9 +131,16 @@ def main():
         root = Path(tmp) / "devices"
         fixture = Path(__file__).resolve().parent / "fixtures/devices"
         shutil.copytree(fixture, root, ignore=shutil.ignore_patterns(".callmap"))
+        for i in range(16):
+            (root / f"extra{i}.c").write_text(f"int extra{i};\n")
         browser = playwright.chromium.launch(channel="chrome")
         with serve(args.binary.resolve(), root) as url:
             test(browser, url, root)
+            with browser.new_context() as context:
+                for query in ("after_save", "e", "device.refs", "dispatch", "on_event"):
+                    results = context.request.get(url + "api/search", params={"q": query, "limit": 5}).json()
+                    args_cli = [args.binary.resolve(), "search", query, root, "--limit", "5", "--json"]
+                    assert results == json.loads(subprocess.check_output(args_cli))
         test(browser, args.demo.resolve().as_uri())
         browser.close()
 

@@ -96,7 +96,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn index(args: &IndexArgs, json: bool) -> Result<bool, String> {
+fn index(args: &IndexArgs, json: bool) -> Result<Option<indexer::Changes>, String> {
     let root =
         compdb::canonical(&args.root).map_err(|e| format!("{}: {e}", args.root.display()))?;
     let compdb = args.compdb.clone().or_else(|| compdb::find(&root));
@@ -129,11 +129,11 @@ fn index(args: &IndexArgs, json: bool) -> Result<bool, String> {
         let report = serde_json::json!({
             "units":s.units, "parsed":s.reindexed, "symbols":s.symbols,
             "references":s.occurrences, "edges":s.edges,
-            "changed":s.changed, "seconds":s.elapsed.as_secs_f64(),"timings":s.timings,
+            "changed":s.changes.is_some(), "seconds":s.elapsed.as_secs_f64(),"timings":s.timings,
             "failed":s.failed,"broken":s.with_errors
         });
         println!("{report}");
-        return Ok(s.changed);
+        return Ok(s.changes);
     }
 
     eprintln!(
@@ -154,7 +154,7 @@ fn index(args: &IndexArgs, json: bool) -> Result<bool, String> {
     for (path, why) in &s.failed {
         eprintln!("failed: {}: {why}", path.display());
     }
-    Ok(s.changed)
+    Ok(s.changes)
 }
 
 fn open(args: OpenArgs) -> Result<(), String> {

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use notify::{EventKind, RecursiveMode, Watcher};
 
-use crate::{IndexArgs, clang, compdb, db, index, search::Names, server::App};
+use crate::{IndexArgs, clang, compdb, db, index, indexer::Changes, search::Names, server::App};
 
 pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
     let (send, recv) = mpsc::sync_channel(1);
@@ -44,12 +44,22 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
         let _watcher = watcher;
         clang::attach(&lib);
         let refresh = || -> Result<(), String> {
-            if !index(&args, false)? {
+            let Some(changes) = index(&args, false)? else {
                 return Ok(());
-            }
+            };
             let conn = db::open_ro(&db).map_err(|e| e.to_string())?;
-            let next = Names::load(&conn, &root).map_err(|e| e.to_string())?;
-            *names.write().unwrap() = next;
+            let ids = match changes {
+                Changes::All => None,
+                Changes::Symbols(ids) => Some(ids),
+            };
+            let next = Names::select(&conn, &root, ids.as_deref()).map_err(|e| e.to_string())?;
+            {
+                let mut names = names.write().unwrap();
+                match ids {
+                    Some(ids) => names.replace(ids, next),
+                    None => *names = next,
+                }
+            }
             revision.fetch_add(1, Ordering::Release);
             Ok(())
         };

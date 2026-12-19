@@ -21,8 +21,13 @@ pub struct Options {
     pub verbose: bool,
 }
 
+pub enum Changes {
+    All,
+    Symbols(Vec<i64>),
+}
+
 pub struct Summary {
-    pub changed: bool,
+    pub changes: Option<Changes>,
     pub units: usize,
     pub reindexed: usize,
     pub failed: Vec<(PathBuf, String)>,
@@ -183,8 +188,23 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
             r.get(0)
         })
         .map_err(sql)?;
+    let changes = if !changed {
+        None
+    } else if full || parsed.len() * 10 >= units.len() {
+        Some(Changes::All)
+    } else {
+        let mut ids = conn
+            .prepare("SELECT symbol FROM touched UNION SELECT symbol FROM placed")
+            .map_err(sql)?;
+        let ids = ids
+            .query_map([], |row| row.get(0))
+            .map_err(sql)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(sql)?;
+        Some(Changes::Symbols(ids))
+    };
     Ok(Summary {
-        changed,
+        changes,
         units: units.len(),
         reindexed,
         failed,

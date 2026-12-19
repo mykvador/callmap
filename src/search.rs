@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -36,14 +37,27 @@ pub struct Names {
 
 impl Names {
     pub fn load(conn: &Connection, root: &Path) -> Result<Names> {
-        let mut st = conn.prepare(
+        Self::select(conn, root, None)
+    }
+
+    pub fn select(conn: &Connection, root: &Path, ids: Option<&[i64]>) -> Result<Names> {
+        let mut sql = String::from(
             "SELECT s.id, s.name, s.kind, p.name, f.path, s.line, s.flags
              FROM symbols s
              LEFT JOIN symbols p ON p.id = s.parent
              LEFT JOIN files f ON f.id = s.file
              WHERE s.name != '' AND s.kind NOT IN (?1, ?2)",
-        )?;
-        let rows = st.query_map([Kind::Param as u8, Kind::Local as u8], |r| {
+        );
+        let mut args = vec![
+            rusqlite::types::Value::from(Kind::Param as u8),
+            (Kind::Local as u8).into(),
+        ];
+        if let Some(ids) = ids {
+            sql.push_str(" AND s.id IN (SELECT value FROM json_each(?3))");
+            args.push(serde_json::to_string(ids).unwrap().into());
+        }
+        let mut st = conn.prepare(&sql)?;
+        let rows = st.query_map(rusqlite::params_from_iter(args), |r| {
             let name: String = r.get(1)?;
             let path: Option<String> = r.get(4)?;
             let flags: u8 = r.get(6)?;
@@ -58,20 +72,20 @@ impl Names {
                 external: flags & flag::EXTERNAL != 0,
             })
         })?;
-        let mut entries = rows.collect::<Result<Vec<_>>>()?;
-        entries.sort_by(|a, b| {
-            a.name
-                .len()
-                .cmp(&b.name.len())
-                .then_with(|| a.name.cmp(&b.name))
-                .then_with(|| a.path.cmp(&b.path))
-        });
-        Ok(Names { entries })
+        Ok(Names {
+            entries: rows.collect::<Result<_>>()?,
+        })
+    }
+
+    pub fn replace(&mut self, changed: Vec<i64>, next: Names) {
+        let ids: HashSet<_> = changed.into_iter().collect();
+        self.entries.retain(|e| !ids.contains(&e.id));
+        self.entries.extend(next.entries);
     }
 
     pub fn search(&self, query: &str, limit: usize, kinds: &[Kind]) -> Vec<Hit<'_>> {
         let query = query.trim();
-        if query.is_empty() {
+        if query.is_empty() || limit == 0 {
             return Vec::new();
         }
         let query = query.replace("->", ".");
@@ -101,10 +115,17 @@ impl Names {
             }
             scored.push((score, i));
         }
-        scored.sort_by_key(|&(s, _)| s);
+        let rank = |&(score, i): &(u32, usize)| {
+            let entry = &self.entries[i];
+            (score, entry.name.len(), &entry.name, &entry.path, entry.id)
+        };
+        if scored.len() > limit {
+            scored.select_nth_unstable_by_key(limit, rank);
+            scored.truncate(limit);
+        }
+        scored.sort_unstable_by_key(rank);
         scored
             .into_iter()
-            .take(limit)
             .map(|(_, i)| {
                 let e = &self.entries[i];
                 Hit {

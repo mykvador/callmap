@@ -63,7 +63,7 @@ export function overview(o, go) {
                   { class: `node k-${r.kind}` },
                   h(
                     "button",
-                    { class: "go", onclick: () => go(r.id) },
+                    { class: "go", title: r.path ?? r.name, onclick: () => go(r.id) },
                     h("span", { class: "name" }, label(r)),
                     meta(r) ? h("span", { class: "meta" }, meta(r)) : null,
                   ),
@@ -77,16 +77,20 @@ export function overview(o, go) {
   return h(
     "div",
     { class: "overview" },
+    h("div", { class: "eyebrow" }, "Project overview"),
     h("h1", null, o.name ?? o.root),
     h("p", { class: "root" }, o.root),
     counts,
+    h("button", { class: "route-banner", onclick: () => document.getElementById("trace")?.click() },
+      h("span", null, h("b", null, "Trace a call path"), h("small", null, "Follow the shortest route between two functions.")),
+      h("span", {class:"mini-route", "aria-hidden":"true"}, h("b", null, "A"), h("i"), h("i"), h("b", null, "B"))),
     warn,
     h(
       "div",
       { class: "lists" },
-      list("Entry points", o.entry, () => ""),
-      list("Called most", o.called, (r) => `${n.format(r.n)} callers`),
-      list("Structs used by most functions", o.types, (r) => `${n.format(r.n)} users`),
+      list("Entry points", o.entry, (r) => r.path ?? ""),
+      list("Most called", o.called, (r) => `${n.format(r.n)} callers`),
+      list("Most used structs", o.types, (r) => `${n.format(r.n)} users`),
     ),
     h(
       "p",

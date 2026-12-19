@@ -13,14 +13,14 @@
  * @typedef {{ key: string, title: string, items: Item[], more?: number }} Group
  * @typedef {{ symbol: Sym, members: Item[], incoming: Group[], outgoing: Group[] }} Neighborhood
  * @typedef {{ id: number, name: string, kind: Kind, parent?: string, path?: string, line?: number }} Hit
- * @typedef {{ file: number, path: string, line: number, start: number, len: number, text: string }} Site
+ * @typedef {{ file: number, path: string, line: number, roles: number, start: number, len: number, text: string }} Site
  *
  * @typedef {{
  *   id: number, symbol: number | null, path: string, text: string, stale: boolean,
  *   refs: number[], symbols: Record<string, [string, Kind]>
  * }} FileView
  *
- * @typedef {{ id: number, name: string, kind: Kind, n: number }} Ranked
+ * @typedef {{ id: number, name: string, kind: Kind, path?: string, n: number }} Ranked
  * @typedef {{
  *   root: string, name: string | null, counts: Partial<Record<Kind, number>>, units: number,
  *   broken: number, entry: Ranked[], called: Ranked[], types: Ranked[]
@@ -28,6 +28,14 @@
  *
  * @typedef {[number, number, string]} TreeEntry file id, file symbol id, path
  */
+
+/** @typedef {{ sym: Sym, via: Sym|null, line: number|null, file: number|null }} Hop */
+
+/** @param {number} from @param {number} to @param {boolean} indirect @returns {Promise<Hop[]>} */
+export const trace = (from, to, indirect) => get('path?from='+from+'&to='+to+'&indirect='+Number(indirect));
+
+/** @returns {Promise<number|null>} */
+export const revision = () => get("revision");
 
 export const role = {
   DEF: 1,

@@ -4,8 +4,9 @@ import { CodeView } from "./code.js";
 import { h } from "./dom.js";
 import { Files } from "./files.js";
 import { Graph } from "./graph.js";
-import { kindName, label } from "./names.js";
+import { access, kindName, label } from "./names.js";
 import { overview } from "./overview.js";
+import { pathView } from "./path.js";
 import { search } from "./search.js";
 
 /**
@@ -47,6 +48,7 @@ const state = {
   epoch: 0,
 };
 
+let fileRequest = 0;
 const code = new CodeView(ui.lines, (id) => go(id));
 const files = new Files(ui.files, (entry) => {
   go(entry[1]);
@@ -117,6 +119,23 @@ function hashSymbol() {
 }
 
 function route() {
+  const path = /^#\/path(?:\/(\d+)(?:\/(\d+)\/(0|1))?)?$/.exec(location.hash);
+  if (path) {
+    const epoch = ++state.epoch;
+    state.symbol = null;
+    hideSites();
+    renderTrail();
+    document.title = "Call path · callmap";
+    ui.map.replaceChildren(pathView(Number(path[1]), Number(path[2]), path[3] === "1", go,
+      async (hop) => {
+        if (state.epoch !== epoch || hop.file == null) return;
+        await openFile(hop.file, hop.line ?? 0, hop.sym.id);
+        showSource("code");
+      }));
+    ui.map.scrollTop = 0;
+    if (!state.file) showPane("files");
+    return;
+  }
   const id = hashSymbol();
   if (id == null) showOverview();
   else showSymbol(id);
@@ -199,7 +218,10 @@ async function showSymbol(id) {
  * @param {number} focus
  */
 async function openFile(fileId, line, focus) {
+  const epoch = state.epoch;
+  const request = ++fileRequest;
   const f = await api.file(fileId);
+  if (epoch !== state.epoch || request !== fileRequest) return;
   state.file = f;
   code.show(f, line, focus);
   const slash = f.path.lastIndexOf("/");
@@ -302,7 +324,7 @@ async function showSites(edge, from, to, node) {
             },
           },
           h("span", { class: "loc" }, `${site.path}:${site.line}`),
-          h("span", { class: "text" }, site.text.trim()),
+          h("span", { class: "text" }, (access(site.roles) ? access(site.roles) + " · " : "") + site.text.trim()),
         ),
       ),
     );
@@ -436,4 +458,69 @@ async function start() {
   }
 }
 
+const menu = $("menu");
+const trigger = $("menu-toggle");
+/** @param {boolean} open */
+function menuOpen(open) {
+  menu.hidden = !open;
+  trigger.setAttribute("aria-expanded", String(open));
+}
+trigger.onclick = () => menuOpen(!!menu.hidden);
+document.addEventListener("click", (event) => {
+  if (!trigger.contains(/** @type {Node} */ (event.target))) menuOpen(false);
+});
+$("trace").onclick = () => {
+  ui.panes.dataset.show = "map";
+  syncTabs();
+  location.hash = state.symbol?.kind === "function" ? "#/path/" + state.symbol.id : "#/path";
+};
+$("find-path").onclick = () => $("trace").click();
+$("find").onclick = () => $("q").focus();
+$("browse").onclick = () => showSource("files");
+$("clear").onclick = () => {
+  state.trail = state.symbol ? [state.symbol] : [];
+  state.at = state.trail.length - 1;
+  saveTrail();
+  renderTrail();
+};
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !menu.hidden) {menuOpen(false); trigger.focus();}
+  if (event.key.toLowerCase() === "p" && !event.metaKey && !event.altKey && !event.ctrlKey &&
+    !(event.target instanceof HTMLInputElement)) $("trace").click();
+});
+function preferences() {
+  const root = document.documentElement;
+  const theme = localStorage.getItem("callmap.theme") ?? "system";
+  root.dataset.theme = theme;
+  $("theme").textContent = "Theme · " + theme;
+  $("theme").onclick = () => {
+    localStorage.setItem("callmap.theme", theme === "system" ? "dark" : theme === "dark" ? "light" : "system");
+    preferences();
+  };
+  const motion = localStorage.getItem("callmap.motion") !== "off";
+  root.classList.toggle("still", !motion);
+  $("motion").textContent = "Animations · " + (motion ? "on" : "off");
+  $("motion").onclick = () => {
+    localStorage.setItem("callmap.motion", motion ? "off" : "on");
+    preferences();
+  };
+}
+preferences();
+
+async function watch() {
+  const initial = await api.revision();
+  if (initial == null) return;
+  $("watch-status").textContent = "Watching files";
+  const poll = async () => {
+    try {
+      const next = await api.revision();
+      if (initial !== next) { location.reload(); return; }
+      $("watch-status").textContent = "Watching files";
+    } catch { $("watch-status").textContent = "Reconnecting…"; }
+    setTimeout(poll, document.hidden ? 4000 : 500);
+  };
+  await poll();
+}
+
 start();
+watch().catch(() => {});

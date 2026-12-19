@@ -13,13 +13,27 @@
 <body>
 <div class="app">
   <header class="top">
-    <a class="brand" href="#/" title="Project overview"><b>callmap</b><span id="project"></span></a>
+    <a class="brand" href="#/" title="Project overview"><img src="icon.svg" alt="" width="26" height="26"><b>callmap</b><span id="project"></span></a>
     <div class="search" role="search">
       <input id="q" type="search" placeholder="Find a function, struct or macro" autocomplete="off"
         spellcheck="false" aria-label="Find a symbol" role="combobox" aria-expanded="false"
         aria-controls="results" aria-autocomplete="list">
       <kbd>/</kbd>
       <ul id="results" class="results" role="listbox" hidden></ul>
+    </div>
+    <button class="primary" id="trace" title="Find a call path (P)">
+      <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="4" cy="15" r="2.3"/><path d="M6 15h6a3 3 0 0 0 0-6H7a3 3 0 0 1 0-6h8m-3 3 3-3-3-3"/></svg>Find path
+    </button>
+    <button id="menu-toggle" aria-label="Menu" aria-expanded="false" aria-controls="menu"><svg width="20" height="20" viewBox="0 0 20 20" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M3 5h14M3 10h14M3 15h14"/></svg></button>
+    <div id="menu" hidden>
+      <a href="#/">Project overview</a>
+      <button id="find">Search symbols <kbd>/</kbd></button>
+      <button id="find-path">Find call path <kbd>P</kbd></button>
+      <button id="browse">Browse files</button>
+      <button id="theme"></button>
+      <button id="motion"></button>
+      <button id="clear">Clear trail</button>
+      <span id="watch-status">Local index</span>
     </div>
   </header>
   <nav class="trail" id="trail" aria-label="Trail"></nav>

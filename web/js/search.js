@@ -6,9 +6,10 @@ import { kindName, label } from "./names.js";
 /**
  * @param {HTMLInputElement} input
  * @param {HTMLUListElement} list
- * @param {(id: number) => void} go
+ * @param {(id: number, hit: api.Hit) => void} go
+ * @param {boolean} [functions]
  */
-export function search(input, list, go) {
+export function search(input, list, go, functions = false) {
   /** @type {api.Hit[]} */
   let hits = [];
   let selected = 0;
@@ -28,7 +29,7 @@ export function search(input, list, go) {
     hits = [];
     close();
     input.blur();
-    go(hit.id);
+    go(hit.id, hit);
   };
 
   const select = (/** @type {number} */ i) => {
@@ -54,7 +55,7 @@ export function search(input, list, go) {
         h(
           "li",
           {
-            id: `hit-${i}`,
+            id: `${input.id}-hit-${i}`,
             role: "option",
             onmousedown: (/** @type {MouseEvent} */ e) => e.preventDefault(),
             onclick: () => pick(i),
@@ -74,6 +75,8 @@ export function search(input, list, go) {
   input.addEventListener("input", async () => {
     const q = input.value.trim();
     const n = ++asked;
+    hits = [];
+    close();
     if (!q) {
       hits = [];
       close();
@@ -82,7 +85,7 @@ export function search(input, list, go) {
     try {
       const found = await api.search(q);
       if (n !== asked) return;
-      hits = found;
+      hits = functions ? found.filter((hit) => hit.kind === "function") : found;
       show(q);
     } catch {
       if (n === asked) close();
@@ -114,6 +117,7 @@ export function search(input, list, go) {
     }
   });
 
+  if (functions) return;
   document.addEventListener("keydown", (e) => {
     if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
     const t = /** @type {HTMLElement} */ (e.target);

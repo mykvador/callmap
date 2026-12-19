@@ -35,7 +35,11 @@ export class CodeView {
 
     const render = perFrame(() => this.render(false));
     el.addEventListener("scroll", render, { passive: true });
-    new ResizeObserver(render).observe(el);
+    this.pendingLine = 0;
+    new ResizeObserver(() => {
+      if (this.pendingLine && el.clientHeight) this.scroll(this.pendingLine);
+      render();
+    }).observe(el);
 
     el.addEventListener("click", (e) => {
       const ref = /** @type {HTMLElement} */ (e.target).closest(".ref");
@@ -59,6 +63,12 @@ export class CodeView {
     this.focus = focus;
     this.mark = line;
     this.render(true);
+    this.scroll(line);
+  }
+
+  /** @param {number} line */
+  scroll(line) {
+    this.pendingLine = this.el.clientHeight ? 0 : line;
     if (line > 0) {
       const top = (line - 1) * LINE - Math.round(this.el.clientHeight / 3);
       this.el.scrollTop = Math.max(0, top);

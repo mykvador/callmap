@@ -11,6 +11,24 @@ use clang_sys::*;
 pub type Library = Arc<SharedLibrary>;
 
 pub fn load() -> Result<Library, String> {
+    // A release zip carries libclang next to the executable; prefer it to
+    // whatever the system has, unless the user pointed somewhere else.
+    if std::env::var_os("LIBCLANG_PATH").is_none() {
+        let dir = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(Path::to_path_buf));
+        if let Some(dir) = dir {
+            let name = if cfg!(windows) {
+                "libclang.dll"
+            } else {
+                "libclang.so"
+            };
+            if dir.join(name).is_file() {
+                // Nothing else runs yet: this happens before any thread starts.
+                unsafe { std::env::set_var("LIBCLANG_PATH", &dir) };
+            }
+        }
+    }
     clang_sys::load()?;
     if !clang_getCursorBinaryOperatorKind::is_loaded() {
         return Err("libclang 17 or newer is required".into());

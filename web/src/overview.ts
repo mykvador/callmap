@@ -79,7 +79,14 @@ export function overview(o: Overview, go: (id: number) => void, preview: Preview
   for (const [kind, plural] of counts) {
     const value = o.counts[kind];
     if (!value) continue;
-    stats.append(h("div", null, h("dt", null, value === 1 ? plural.slice(0, -1) : plural), h("dd", null, number.format(value))));
+    stats.append(
+      h(
+        "div",
+        null,
+        h("dt", null, value === 1 ? plural.slice(0, -1) : plural),
+        h("dd", null, number.format(value)),
+      ),
+    );
   }
   if (stats.childElementCount === 5) stats.classList.add("five");
   const warn = o.broken
@@ -99,8 +106,8 @@ export function overview(o: Overview, go: (id: number) => void, preview: Preview
       for (const item of items.slice(0, limit)) {
         const bar = unit ? (100 * item.n) / items[0].n : 0;
         const duplicates = items.filter((other) => other.name === item.name);
-        const sameFile = duplicates.some((other) =>
-          other.id !== item.id && basename(other.path) === basename(item.path)
+        const sameFile = duplicates.some(
+          (other) => other.id !== item.id && basename(other.path) === basename(item.path),
         );
         const location = sameFile ? item.path : basename(item.path);
         const note = unit && duplicates.length === 1 ? usage(item.n, unit) : location;
@@ -110,15 +117,28 @@ export function overview(o: Overview, go: (id: number) => void, preview: Preview
           h("span", { class: "name" }, label(item)),
           h("span", { class: "meta" }, note),
         );
-        rows.append(h("li", null, h("div", { class: `node k-${item.kind}`, style: "--ratio:" + bar + "%" }, button)));
+        rows.append(
+          h("li", null, h("div", { class: `node k-${item.kind}`, style: "--ratio:" + bar + "%" }, button)),
+        );
       }
       if (items.length > 6) {
         const expand = limit === 6;
-        rows.append(h("li", null, h("button", {
-          class: "rank-more",
-          "aria-expanded": String(!expand),
-          onclick: () => show(expand ? items.length : 6),
-        }, expand ? "Show all " + items.length : "Show less", icon(expand ? "down" : "minus", 13))));
+        rows.append(
+          h(
+            "li",
+            null,
+            h(
+              "button",
+              {
+                class: "rank-more",
+                "aria-expanded": String(!expand),
+                onclick: () => show(expand ? items.length : 6),
+              },
+              expand ? "Show all " + items.length : "Show less",
+              icon(expand ? "down" : "minus", 13),
+            ),
+          ),
+        );
       }
     };
     show(6);
@@ -144,7 +164,11 @@ export function overview(o: Overview, go: (id: number) => void, preview: Preview
     h(
       "p",
       { class: "start" },
-      "Press ", h("kbd", null, "/"), " to search or ", h("kbd", null, "P"), " to trace a path.",
+      "Press ",
+      h("kbd", null, "/"),
+      " to search or ",
+      h("kbd", null, "P"),
+      " to trace a path.",
     ),
   );
 }

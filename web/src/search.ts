@@ -38,7 +38,9 @@ export function search(
   const show = (q: string) => {
     list.replaceChildren();
     if (!hits.length) {
-      list.append(h("li", { class: "empty", role: "option", "aria-disabled": "true" }, `Nothing called ${q}`));
+      list.append(
+        h("li", { class: "empty", role: "option", "aria-disabled": "true" }, `Nothing called ${q}`),
+      );
     }
     hits.forEach((hit, i) => {
       const where = hit.path ? `${hit.path}${hit.line ? `:${hit.line}` : ""}` : "outside the project";

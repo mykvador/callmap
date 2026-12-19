@@ -194,15 +194,40 @@ export const routes = (
   avoid: number[],
   access: string,
 ): Promise<{ routes: Hop[][]; limited: boolean }> =>
-  get(`paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=5&access=${access}&avoid=${avoid.join(",")}`);
-export const impact = (id: number, depth: number, pointers: boolean, q: string, offset: number, access: string): Promise<Impact> =>
-  get(`impact?access=${access}&id=${id}&depth=${depth}&indirect=${Number(pointers)}&q=${encodeURIComponent(q)}&offset=${offset}`);
-export const sites = (src: number, dst: number, holds: boolean, target?: number, mask?: number): Promise<Site[]> =>
-  get(`sites?src=${src}&dst=${dst}${holds ? "&holds" : ""}${target ? "&target=" + target : ""}${mask ? "&mask=" + mask : ""}`);
+  get(
+    `paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=5&access=${access}&avoid=${avoid.join(",")}`,
+  );
+export const impact = (
+  id: number,
+  depth: number,
+  pointers: boolean,
+  q: string,
+  offset: number,
+  access: string,
+): Promise<Impact> =>
+  get(
+    `impact?access=${access}&id=${id}&depth=${depth}&indirect=${Number(pointers)}&q=${encodeURIComponent(q)}&offset=${offset}`,
+  );
+export const sites = (
+  src: number,
+  dst: number,
+  holds: boolean,
+  target?: number,
+  mask?: number,
+): Promise<Site[]> =>
+  get(
+    `sites?src=${src}&dst=${dst}${holds ? "&holds" : ""}${target ? "&target=" + target : ""}${mask ? "&mask=" + mask : ""}`,
+  );
 export const tree = (): Promise<TreeEntry[]> => get("tree");
 export const overview = (): Promise<Overview> => get("overview");
 
-export type Status = { name: string; generation: string; units: number; broken: number; revision: number | null };
+export type Status = {
+  name: string;
+  generation: string;
+  units: number;
+  broken: number;
+  revision: number | null;
+};
 
 export function status() {
   return get<Status>("status");

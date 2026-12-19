@@ -1,0 +1,118 @@
+import type { Hop } from "./api.ts";
+import { access, label } from "./names.ts";
+
+export type Trace = {
+  key: string;
+  hash: string;
+  name: string;
+  detail: string;
+};
+
+export function binding(hop: Hop) {
+  if (!hop.via) return "";
+  if (!hop.receiver) return "Possible via " + label(hop.via, true);
+  const index = hop.element == null ? "" : "[" + hop.element + "]";
+  const member = hop.via.id === hop.receiver.id ? "" : "." + hop.via.name;
+  return hop.receiver.name + index + member;
+}
+
+export function describe(path: Hop[], hash: string): Trace {
+  const [route, params] = hash.split("?");
+  const options = new URLSearchParams(params);
+  options.delete("step");
+  if (!Number(options.get("route"))) options.delete("route");
+  options.sort();
+  const first = path[0].sym;
+  const last = path[path.length - 1].sym;
+  const distance = path.length - 1;
+  const notes = [distance + (distance === 1 ? " step" : " steps")];
+  if (path.some((hop) => hop.via)) notes.push("possible");
+  if (options.has("access")) notes.push(options.get("access")!);
+  if (options.has("route")) notes.push("path " + (Number(options.get("route")) + 1));
+  if (first.path) notes.push(first.path);
+  return {
+    key: route + (options.size ? "?" + options : ""),
+    hash,
+    name: label(first, true) + " → " + label(last, true),
+    detail: notes.join(" · "),
+  };
+}
+
+export function report(path: Hop[]) {
+  const code = (text: string) => {
+    const fence = "`".repeat(1 + Math.max(0, ...(text.match(/`+/g) || []).map((x) => x.length)));
+    return fence + " " + text.replace(/[\r\n]/g, " ") + " " + fence;
+  };
+  const symbol = (hop: Hop) => code(label(hop.sym, true));
+  const lines = ["# " + symbol(path[0]) + " → " + symbol(path[path.length - 1]), ""];
+  if (path.some((h) => h.via)) {
+    lines.push("Possible static path. Pointer targets depend on runtime state.", "");
+  }
+  path.forEach((hop, i) => {
+    const place = hop.path ? code(hop.path + ":" + hop.line) : "external";
+    const next = path[i + 1];
+    let action = "";
+    if (next) {
+      if (hop.via)
+        action = " may call " + symbol(next) + " via " + code(binding(hop).replace(/^Possible via /, ""));
+      else if (hop.access) action = " " + (access(hop.access) || "calls") + " " + symbol(next);
+      else action = " calls " + symbol(next);
+    }
+    lines.push(i + 1 + ". " + symbol(hop) + action + " at " + place);
+    for (const e of hop.evidence ?? []) {
+      lines.push(
+        "   - " +
+          code(label(e.slot, true) + " ← " + label(e.value, true)) +
+          " at " +
+          code(e.path + ":" + e.line),
+      );
+    }
+  });
+  return lines.join("\n") + "\n";
+}
+
+export class Traces {
+  private storage = "";
+  private saved = new Map<string, Trace>();
+  last?: Trace;
+
+  load(generation: string) {
+    this.storage = "callmap.paths." + generation;
+    this.saved.clear();
+    this.last = undefined;
+    try {
+      const traces: Trace[] = JSON.parse(localStorage.getItem(this.storage) ?? "[]");
+      for (const trace of traces) {
+        if (trace.hash.startsWith("#/path/")) this.saved.set(trace.key, trace);
+      }
+      const last = JSON.parse(sessionStorage.getItem(this.storage) ?? "null");
+      if (last?.hash?.startsWith("#/path/")) this.last = last;
+    } catch {}
+  }
+
+  visit(trace?: Trace) {
+    this.last = trace;
+    try {
+      if (trace) sessionStorage.setItem(this.storage, JSON.stringify(trace));
+      else sessionStorage.removeItem(this.storage);
+    } catch {}
+  }
+
+  list() {
+    return [...this.saved.values()].reverse();
+  }
+
+  has(trace: Trace) {
+    return this.saved.has(trace.key);
+  }
+
+  toggle(trace: Trace) {
+    if (!this.saved.delete(trace.key)) this.saved.set(trace.key, trace);
+    try {
+      localStorage.setItem(this.storage, JSON.stringify([...this.saved.values()]));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}

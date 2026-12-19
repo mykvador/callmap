@@ -4,18 +4,16 @@ import { search } from "./search.ts";
 import { accessFilter } from "./access.ts";
 import { access, label } from "./names.ts";
 
-function binding(hop: api.Hop) {
-  if (!hop.via) return "";
-  if (!hop.receiver) return "Possible via " + label(hop.via, true);
-  const index = hop.element == null ? "" : "[" + hop.element + "]";
-  const member = hop.via.id === hop.receiver.id ? "" : "." + hop.via.name;
-  return hop.receiver.name + index + member;
-}
+import { tool } from "./icons.ts";
+import { binding, describe, report, type Traces } from "./traces.ts";
+import { download } from "./flow-export.ts";
 
 export function pathView(
   from: number,
   to: number,
   indirect: boolean,
+  traces: Traces,
+  saved: () => void,
   go: (id: number) => void,
   open: (hop: api.Hop, focus?: number) => Promise<void>,
 ) {
@@ -97,7 +95,11 @@ export function pathView(
       ),
     };
   });
-  const swap = h("button", { class: "swap", title: "Reverse direction", "aria-label": "Reverse direction" }, "⇄");
+  const swap = h(
+    "button",
+    { class: "swap", title: "Reverse direction", "aria-label": "Reverse direction" },
+    "⇄",
+  );
   swap.onclick = () => {
     const [a, b] = fields;
     [a.input.value, b.input.value] = [b.input.value, a.input.value];
@@ -112,7 +114,13 @@ export function pathView(
     h("div", { class: "eyebrow" }, "Call graph"),
     h("h1", null, "Find a path"),
     h("div", { class: "endpoints" }, fields[0].node, swap, fields[1].node),
-    h("div", { class: "options" }, h("label", null, possible, "Include possible pointer calls"), mode.select, run),
+    h(
+      "div",
+      { class: "options" },
+      h("label", null, possible, "Include possible pointer calls"),
+      mode.select,
+      run,
+    ),
     exclusions,
     result,
   );
@@ -191,6 +199,7 @@ export function pathView(
                 {
                   "aria-pressed": String(index === active),
                   onclick: () => {
+                    query.delete("step");
                     query.set("route", String(index));
                     history.replaceState(history.state, "", location.hash.split("?")[0] + "?" + query);
                     show(index);
@@ -210,6 +219,37 @@ export function pathView(
           count === 0 ? "Same function" : count + " " + unit + (count === 1 ? "" : "s"),
           h("small", null, hops.some((s) => s.via) ? "Possible path" : "Direct path"),
         );
+        const trace = () => describe(hops, location.hash);
+        const mark = tool("bookmark", "Save path (B)", () => {
+          const persisted = traces.toggle(trace());
+          sync();
+          saved();
+          if (!persisted) mark.title = "Storage unavailable. Saved in this tab only.";
+        });
+        mark.classList.add("save-path");
+        const sync = () => {
+          const active = traces.has(trace());
+          const title = active ? "Remove saved path (B)" : "Save path (B)";
+          mark.setAttribute("aria-pressed", String(active));
+          mark.setAttribute("aria-label", title);
+          mark.title = title;
+        };
+        sync();
+        const saveReport = tool("download", "Download path as Markdown", () => {
+          const name = [hops[0], hops[count]].map((h) => h.sym.name.replace(/[^\w-]/g, "_")).join("-");
+          download(
+            new Blob([report(hops)], { type: "text/markdown;charset=utf-8" }),
+            "callmap-" + name + ".md",
+          );
+        });
+        summary.append(h("span", { class: "path-tools" }, mark, saveReport));
+        function remember(index: number) {
+          if (index > 0) query.set("step", String(index));
+          else query.delete("step");
+          const hash = location.hash.split("?")[0] + (query.size ? "?" + query : "");
+          history.replaceState(history.state, "", hash);
+          traces.visit(trace());
+        }
         const steps = h("ol");
         const nodes = hops.map((hop, i) => {
           const sym = hop.sym;
@@ -220,6 +260,7 @@ export function pathView(
             h("small", null, hop.path ? hop.path + ":" + (hop.line ?? sym.line) : "External"),
           );
           source.onclick = () => {
+            remember(i);
             for (const b of nodes) b.setAttribute("aria-current", String(source === b));
             open(hop, hop.via?.id ?? hops[i + 1]?.sym.id).catch(error);
           };
@@ -244,18 +285,24 @@ export function pathView(
                     "Skip",
                   )
                 : null,
-              h("button", { class: "explore", onclick: () => go(sym.id), title: "Explore " + sym.name }, "Map ↗"),
+              h(
+                "button",
+                {
+                  class: "explore",
+                  title: "Explore " + sym.name,
+                  onclick: () => {
+                    remember(i);
+                    go(sym.id);
+                  },
+                },
+                "Map ↗",
+              ),
             ),
             hop.via
               ? h(
                   "details",
                   { class: "via" },
-                  h(
-                    "summary",
-                    null,
-                    binding(hop),
-                    h("span", null, "Why?"),
-                  ),
+                  h("summary", null, binding(hop), h("span", null, "Why?")),
                   h(
                     "p",
                     null,
@@ -268,7 +315,9 @@ export function pathView(
                       "button",
                       {
                         onclick: () => {
-                          open({ sym: e.value, via: null, file: e.file, line: e.line, path: e.path }).catch(error);
+                          open({ sym: e.value, via: null, file: e.file, line: e.line, path: e.path }).catch(
+                            error,
+                          );
                         },
                       },
                       h("b", null, label(e.slot, true) + " ← " + label(e.value, true)),
@@ -284,7 +333,12 @@ export function pathView(
         result.replaceChildren(tabs, summary, steps);
         if (limited)
           result.append(h("p", { class: "warn" }, "Search limit reached. There may be more alternatives."));
-        if (!matchMedia("(max-width: 699px)").matches) nodes[0].click();
+        const step = Number(query.get("step"));
+        const current = nodes[step] ?? nodes[0];
+        traces.visit(trace());
+        if (!matchMedia("(max-width: 699px)").matches) current.click();
+        else current.setAttribute("aria-current", "true");
+        if (step > 0) current.scrollIntoView({ block: "nearest" });
       };
       const requested = Number(query.get("route"));
       show(Number.isInteger(requested) && requested >= 0 && requested < routes.length ? requested : 0);

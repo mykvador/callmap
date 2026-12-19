@@ -20,9 +20,12 @@ export function impactView(
     ),
   );
   const indirect = h("input", { type: "checkbox", checked: pointers });
-  pick.onchange = indirect.onchange = mode.select.onchange = () => {
-    location.hash = "#/impact/" + id + "/" + pick.value + "/" + Number(indirect.checked) + mode.query;
-  };
+  pick.onchange =
+    indirect.onchange =
+    mode.select.onchange =
+      () => {
+        location.hash = "#/impact/" + id + "/" + pick.value + "/" + Number(indirect.checked) + mode.query;
+      };
   const filter = h("input", {
     placeholder: "Filter by name or path",
     type: "search",
@@ -37,7 +40,13 @@ export function impactView(
     { class: "impact" },
     h("div", { class: "eyebrow" }, "Impact analysis"),
     h("h1", null, title),
-    h("div", { class: "options" }, h("label", null, indirect, "Include possible pointer calls"), mode.select, pick),
+    h(
+      "div",
+      { class: "options" },
+      h("label", null, indirect, "Include possible pointer calls"),
+      mode.select,
+      pick,
+    ),
     metrics,
     detail,
     h("div", { class: "filter-bar" }, filter, status),
@@ -67,7 +76,10 @@ export function impactView(
         metric("Via pointers", data.possible),
       );
       const max = Math.max(1, ...data.levels);
-      const distribution = h("div", { class: "distribution", "aria-label": "Functions by shortest distance" });
+      const distribution = h("div", {
+        class: "distribution",
+        "aria-label": "Functions by shortest distance",
+      });
       for (const [i, n] of data.levels.entries()) {
         if (!n) break;
         distribution.append(

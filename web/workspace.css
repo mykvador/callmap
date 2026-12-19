@@ -177,3 +177,13 @@
   .map-bar { padding: 5px }
   .map-bar .tool { padding: 0 6px }
 }
+
+.path-tools { margin-left: auto; display: flex; gap: 2px }
+.path-tools .tool { padding-inline: 7px }
+.save-path[aria-pressed=true], .context .resume-path { color: var(--accent) }
+.save-path[aria-pressed=true] .icon { fill: currentColor }
+.context .resume-path { background: var(--tint); margin-right: 5px }
+@media (max-width: 720px) {
+  .resume-path span { display: none }
+  .journey h2 { flex-wrap: wrap; gap: 6px }
+}

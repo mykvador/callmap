@@ -96,5 +96,8 @@ test("a call and taking an address keep separate source filters", () => {
   const n = calls(1, 2);
   n.outgoing.push({ key: "references", items: [{ ...item(2), roles: 32 }] });
   const view = graph([n], [[1, [0, 5]]]);
-  assert.deepEqual([...view.links.values()].map(link => link.edge.mask).sort((a, b) => a - b), [4, 32]);
+  assert.deepEqual(
+    [...view.links.values()].map((link) => link.edge.mask).sort((a, b) => a - b),
+    [4, 32],
+  );
 });

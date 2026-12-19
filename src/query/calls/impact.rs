@@ -1,11 +1,9 @@
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+use super::access::{Access, AccessSite, Users};
 use super::{Query, Sym, Walk};
-use crate::{
-    db::Result,
-    model::{EdgeKind, Kind, role},
-};
+use crate::{db::Result, model::Kind};
 
 const MAX_REACHED: usize = 50_000;
 const MAX_ROWS: usize = 500;
@@ -29,6 +27,8 @@ pub struct Caller {
     pub sym: Sym,
     pub depth: usize,
     pub next: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<AccessSite>,
     pub possible: bool,
     pub roles: u16,
 }
@@ -41,13 +41,16 @@ impl Query<'_> {
         indirect: bool,
         filter: &str,
         offset: usize,
+        access: Access,
     ) -> Result<Option<Impact>> {
         let Some(symbol) = self.sym(id)? else {
             return Ok(None);
         };
-        if !matches!(symbol.kind, Kind::Function | Kind::Field | Kind::Global) {
-            return Ok(None);
-        }
+        let accessors = match symbol.kind {
+            Kind::Function if access == Access::Any => Users::new(),
+            Kind::Global | Kind::Field => self.accessors(id, access)?,
+            _ => return Ok(None),
+        };
         let depth = depth.clamp(1, 12);
         let mut walk = Walk::new(self, indirect);
         let mut visited = HashSet::from([id]);
@@ -80,11 +83,8 @@ impl Query<'_> {
                     row.2 |= roles;
                 };
                 if i == 0 && symbol.kind != Kind::Function {
-                    for (src, roles, _) in self.edges(id, EdgeKind::Use, true)? {
-                        visit(src, false, roles);
-                    }
-                    for (src, _, _) in self.edges(id, EdgeKind::CallVia, true)? {
-                        visit(src, false, role::CALL);
+                    for (&src, user) in &accessors {
+                        visit(src, false, user.roles);
                     }
                 } else {
                     for edge in walk.incoming(dst)? {
@@ -118,6 +118,7 @@ impl Query<'_> {
                         .is_some_and(|p| p.to_lowercase().contains(&filter))
                 {
                     rows.push(Caller {
+                        site: accessors.get(&src).map(|user| user.first),
                         sym,
                         depth: i + 1,
                         next,

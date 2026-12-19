@@ -1285,7 +1285,9 @@ button:disabled {cursor:default}
 .endpoint input {background:var(--panel);font:500 14px var(--mono);height:42px;padding-right:8px}
 .endpoint .results {top:46px;max-height:36dvh}
 .endpoint small {display:block;color:var(--ink-2);min-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.options {justify-content:space-between;margin-top:8px}
+.options {justify-content:space-between;flex-wrap:wrap;margin-top:8px}
+.options select {max-width:100%}
+.swap:disabled {visibility:hidden}
 .options label {display:flex;align-items:center;gap:7px;color:var(--ink-2);font-size:13px}
 .options input {accent-color:var(--accent);width:16px;height:16px}
 .journey {margin-top:28px}
@@ -1355,7 +1357,7 @@ button:disabled {cursor:default}
 .route-tabs,.exclusions,.inspect-actions {display:flex;flex-wrap:wrap;gap:6px}
 .inspect-actions {margin-top:12px}
 .route-tabs:not(:empty),.exclusions:not(:empty) {margin:18px 0}
-.route-tabs button,.exclusions button,.inspect-actions button,.impact select {
+.route-tabs button,.exclusions button,.inspect-actions button,.options select {
   font:500 13px var(--sans);padding:6px 10px;background:var(--panel);border:1px solid var(--rule-2);
   color:var(--ink-2);border-radius:7px
 }
@@ -1391,7 +1393,8 @@ button:disabled {cursor:default}
 .certainty {font:12px var(--sans);color:var(--k-type);margin-right:4px}
 @media(max-width:699px) {
   .metrics {grid-template-columns:repeat(2,1fr)}
-  .callers .hop {flex-wrap:wrap}
+  .callers .hop,.journey .hop {flex-wrap:wrap}
+  .journey .certainty {max-width:68px;text-align:center}
   .callers .inspect {min-width:40%;max-width:100%}
   .explore {padding-inline:6px}
   .inspect {min-width:0}

@@ -232,7 +232,7 @@ function route() {
     if (!state.file) showPane("files");
     return;
   }
-  const impact = /^#\/impact\/(\d+)\/(\d+)\/([01])$/.exec(location.hash);
+  const impact = /^#\/impact\/(\d+)\/(\d+)\/([01])$/.exec(location.hash.split("?")[0]);
   if (impact) {
     const epoch = ++state.epoch;
     state.symbol = null;
@@ -240,10 +240,10 @@ function route() {
     renderTrail();
     document.title = "Impact · callmap";
     ui.map.replaceChildren(
-      impactView(Number(impact[1]), Number(impact[2]), impact[3] === "1", go, (sym) => {
+      impactView(Number(impact[1]), Number(impact[2]), impact[3] === "1", go, (sym, focus) => {
         if (sym.file == null || state.epoch !== epoch) return;
         showSource("code");
-        openFile(sym.file, sym.line ?? 0, sym.id).catch(failed);
+        openFile(sym.file, sym.line ?? 0, focus ?? sym.id).catch(failed);
       }),
     );
     ui.map.scrollTop = 0;
@@ -258,9 +258,9 @@ function route() {
     renderTrail();
     document.title = "Call path · callmap";
     ui.map.replaceChildren(
-      pathView(Number(path[1]), Number(path[2]), path[3] === "1", go, async (hop) => {
+      pathView(Number(path[1]), Number(path[2]), path[3] === "1", go, async (hop, focus) => {
         if (state.epoch !== epoch || hop.file == null) return;
-        await openFile(hop.file, hop.line ?? 0, hop.sym.id);
+        await openFile(hop.file, hop.line ?? 0, focus ?? hop.sym.id);
         showSource("code");
       }),
     );
@@ -712,7 +712,10 @@ document.addEventListener("click", (event) => {
 $("trace").onclick = () => {
   ui.panes.dataset.show = "map";
   syncTabs();
-  location.hash = state.symbol?.kind === "function" ? "#/path/" + state.symbol.id : "#/path";
+  const s = state.symbol;
+  if (s?.kind === "function") location.hash = "#/path/" + s.id;
+  else if (s?.kind === "field" || s?.kind === "global") location.hash = "#/path/0/" + s.id + "/0";
+  else location.hash = "#/path";
 };
 $("find-path").onclick = () => $("trace").click();
 $("find").onclick = () => $("q").focus();

@@ -5,6 +5,8 @@ use serde::Serialize;
 
 use super::{Query, Sym};
 
+mod access;
+pub use access::Access;
 mod impact;
 mod paths;
 use crate::db::Result;
@@ -22,6 +24,8 @@ pub struct Assignment {
 #[derive(Serialize)]
 pub struct Hop {
     pub sym: Sym,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub access: Option<u16>,
     pub via: Option<Sym>,
     pub file: Option<i64>,
     pub line: Option<i64>,
@@ -238,6 +242,7 @@ impl Query<'_> {
             line: sym.line,
             path: sym.path.clone(),
             sym,
+            access: None,
             via: None,
             receiver: None,
             evidence: Vec::new(),

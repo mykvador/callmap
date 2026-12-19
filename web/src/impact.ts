@@ -1,4 +1,5 @@
 import * as api from "./api.ts";
+import { accessFilter } from "./access.ts";
 import { h } from "./dom.ts";
 import { access, label } from "./names.ts";
 
@@ -7,8 +8,9 @@ export function impactView(
   depth: number,
   pointers: boolean,
   go: (id: number) => void,
-  open: (sym: api.Sym) => void,
+  open: (sym: api.Sym, focus?: number) => void,
 ) {
+  const mode = accessFilter();
   const title = h("button", { class: "target", onclick: () => go(id) }, "…");
   const pick = h(
     "select",
@@ -18,8 +20,8 @@ export function impactView(
     ),
   );
   const indirect = h("input", { type: "checkbox", checked: pointers });
-  pick.onchange = indirect.onchange = () => {
-    location.hash = "#/impact/" + id + "/" + pick.value + "/" + Number(indirect.checked);
+  pick.onchange = indirect.onchange = mode.select.onchange = () => {
+    location.hash = "#/impact/" + id + "/" + pick.value + "/" + Number(indirect.checked) + mode.query;
   };
   const filter = h("input", {
     placeholder: "Filter by name or path",
@@ -35,7 +37,7 @@ export function impactView(
     { class: "impact" },
     h("div", { class: "eyebrow" }, "Impact analysis"),
     h("h1", null, title),
-    h("div", { class: "options" }, h("label", null, indirect, "Include possible pointer calls"), pick),
+    h("div", { class: "options" }, h("label", null, indirect, "Include possible pointer calls"), mode.select, pick),
     metrics,
     detail,
     h("div", { class: "filter-bar" }, filter, status),
@@ -52,9 +54,10 @@ export function impactView(
     if (!append) offset = 0;
     status.textContent = "Following callers…";
     try {
-      const data = await api.impact(id, depth, pointers, filter.value, offset);
+      const data = await api.impact(id, depth, pointers, filter.value, offset, mode.select.value);
       if (stamp !== version || !container.isConnected) return;
       const fn = data.symbol.kind === "function";
+      mode.setTarget(data.symbol.kind);
       title.textContent = label(data.symbol, true);
       title.title = "View map";
       metrics.replaceChildren(
@@ -104,15 +107,16 @@ export function impactView(
           "button",
           {
             class: "inspect",
-            title: "Show definition · " + (s.path ?? "external"),
+            title: (row.site ? "Show access · " : "Show definition · ") + (s.path ?? "external"),
             onclick: () => {
               for (const b of rows.querySelectorAll("[aria-current]")) b.removeAttribute("aria-current");
               source.setAttribute("aria-current", "true");
-              open(s);
+              if (row.site) open({ ...s, file: row.site.file, line: row.site.line }, id);
+              else open(s);
             },
           },
           h("b", null, s.name),
-          h("small", null, s.path ? s.path + ":" + s.line : "External"),
+          h("small", null, s.path ? s.path + ":" + (row.site?.line ?? s.line) : "External"),
         );
         source.disabled = s.file == null;
         const trace = h(
@@ -121,7 +125,7 @@ export function impactView(
             class: "explore",
             title: "Show path to " + data.symbol.name,
             onclick: () => {
-              location.hash = "#/path/" + s.id + "/" + id + "/" + Number(pointers);
+              location.hash = "#/path/" + s.id + "/" + id + "/" + Number(pointers) + mode.query;
             },
           },
           "Path",
@@ -134,7 +138,7 @@ export function impactView(
             h("span", { class: "level", title: "Level " + row.depth }, String(row.depth)),
             source,
             meta || row.possible ? h("span", { class: "certainty" }, row.possible ? "possible" : meta) : null,
-            fn ? trace : null,
+            trace,
             map,
           ),
         );

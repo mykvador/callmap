@@ -12,8 +12,9 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::db;
 use crate::model::{EdgeKind, Kind, flag, role};
-use crate::query::{Query, relative};
+use crate::query::{Access, Query, relative};
 use crate::search::Names;
+use clap::ValueEnum;
 
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
@@ -143,6 +144,9 @@ fn api(
     let query = Query::new(conn, &app.root);
     let id = |key: &str| q.get(key).and_then(|v| v.parse::<i64>().ok());
 
+    let Ok(access) = Access::from_str(q.get("access").map_or("any", String::as_str), true) else {
+        return Ok(None);
+    };
     match endpoint {
         "status" => {
             let (generation,units,broken):(String,i64,i64)=conn.query_row(
@@ -166,14 +170,16 @@ fn api(
                 .unwrap_or(40)
                 .min(200);
             let names = app.names.read().unwrap();
-            let kind = match q.get("kind").map(String::as_str) {
-                Some("function") => Some(Kind::Function),
-                Some("field") => Some(Kind::Field),
-                Some("struct") => Some(Kind::Struct),
-                Some("file") => Some(Kind::File),
-                _ => None,
+            let kinds: &[Kind] = match q.get("kind").map(String::as_str) {
+                Some("target") => &[Kind::Function, Kind::Field, Kind::Global],
+                Some("function") => &[Kind::Function],
+                Some("field") => &[Kind::Field],
+                Some("global") => &[Kind::Global],
+                Some("struct") => &[Kind::Struct],
+                Some("file") => &[Kind::File],
+                _ => &[],
             };
-            let hits = names.search(q.get("q").map_or("", String::as_str), limit, kind);
+            let hits = names.search(q.get("q").map_or("", String::as_str), limit, kinds);
             Ok(Some(to_json(&hits)?))
         }
         "paths" => {
@@ -194,6 +200,7 @@ fn api(
                     id("indirect") == Some(1),
                     id("limit").unwrap_or(3).clamp(1, 5) as usize,
                     &avoid,
+                    access,
                 )
                 .map_err(|e| e.to_string())?
                 .map(|v| to_json(&v))
@@ -210,6 +217,7 @@ fn api(
                     id("indirect") == Some(1),
                     q.get("q").map_or("", String::as_str),
                     id("offset").unwrap_or(0).max(0) as usize,
+                    access,
                 )
                 .map_err(|e| e.to_string())?
                 .map(|v| to_json(&v))

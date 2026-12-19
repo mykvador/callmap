@@ -69,20 +69,21 @@ impl Names {
         Ok(Names { entries })
     }
 
-    pub fn search(&self, query: &str, limit: usize, kind: Option<Kind>) -> Vec<Hit<'_>> {
+    pub fn search(&self, query: &str, limit: usize, kinds: &[Kind]) -> Vec<Hit<'_>> {
         let query = query.trim();
         if query.is_empty() {
             return Vec::new();
         }
+        let query = query.replace("->", ".");
         let (scope, needle) = match query.rsplit_once(['.', ':']) {
             Some((s, n)) if !s.is_empty() => (Some(s.trim_end_matches(':').to_lowercase()), n),
-            _ => (None, query),
+            _ => (None, query.as_str()),
         };
         let lower = needle.to_lowercase();
 
         let mut scored: Vec<(u32, usize)> = Vec::new();
         for (i, e) in self.entries.iter().enumerate() {
-            if kind.is_some_and(|k| e.kind != k) {
+            if !kinds.is_empty() && !kinds.contains(&e.kind) {
                 continue;
             }
             if let Some(scope) = &scope {

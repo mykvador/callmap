@@ -103,6 +103,7 @@ export type Caller = {
   sym: Sym;
   depth: number;
   next: number;
+  site?: { file: number; line: number; roles: number };
   possible: boolean;
   roles: number;
 };
@@ -137,6 +138,7 @@ export type Hop = {
   file: number | null;
   path?: string;
   receiver?: Sym;
+  access?: number;
   evidence?: Assignment[];
 };
 export const trace = (from: number, to: number, indirect: boolean): Promise<Hop[]> =>
@@ -188,10 +190,11 @@ export const routes = (
   to: number,
   pointers: boolean,
   avoid: number[],
+  access: string,
 ): Promise<{ routes: Hop[][]; limited: boolean }> =>
-  get(`paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=5&avoid=${avoid.join(",")}`);
-export const impact = (id: number, depth: number, pointers: boolean, q: string, offset: number): Promise<Impact> =>
-  get(`impact?id=${id}&depth=${depth}&indirect=${Number(pointers)}&q=${encodeURIComponent(q)}&offset=${offset}`);
+  get(`paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=5&access=${access}&avoid=${avoid.join(",")}`);
+export const impact = (id: number, depth: number, pointers: boolean, q: string, offset: number, access: string): Promise<Impact> =>
+  get(`impact?access=${access}&id=${id}&depth=${depth}&indirect=${Number(pointers)}&q=${encodeURIComponent(q)}&offset=${offset}`);
 export const sites = (src: number, dst: number, holds: boolean, target?: number): Promise<Site[]> =>
   get(`sites?src=${src}&dst=${dst}${holds ? "&holds" : ""}${target ? "&target=" + target : ""}`);
 export const tree = (): Promise<TreeEntry[]> => get("tree");

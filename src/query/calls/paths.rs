@@ -1,3 +1,4 @@
+use super::access::{Access, Users};
 use super::{Hop, Link, Query, Walk};
 use crate::{db::Result, model::Kind};
 use serde::Serialize;
@@ -13,6 +14,7 @@ struct Search<'q, 'c> {
     walk: Walk<'q, 'c>,
     next: HashMap<i64, Vec<Link>>,
     remaining: usize,
+    users: Users,
 }
 
 impl Search<'_, '_> {
@@ -46,7 +48,11 @@ impl Search<'_, '_> {
                 let edges = match self.next.entry(src) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert(self.walk.outgoing(src)?)
+                        let mut links = self.walk.outgoing(src)?;
+                        if self.users.contains_key(&src) {
+                            links.push(Link { id: to, via: None });
+                        }
+                        e.insert(links)
                     }
                 };
                 self.remaining = self.remaining.saturating_sub(1 + edges.len());
@@ -147,7 +153,7 @@ fn ids(path: &[Link]) -> Vec<i64> {
 impl Query<'_> {
     pub fn path(&self, from: i64, to: i64, indirect: bool) -> Result<Option<Vec<Hop>>> {
         Ok(self
-            .paths(from, to, indirect, 1, &[])?
+            .paths(from, to, indirect, 1, &[], Access::Any)?
             .map(|mut p| p.routes.pop().unwrap_or_default()))
     }
 
@@ -158,15 +164,21 @@ impl Query<'_> {
         indirect: bool,
         limit: usize,
         avoid: &[i64],
+        access: Access,
     ) -> Result<Option<Routes>> {
-        if self.kind_of(from)? != Some(Kind::Function) || self.kind_of(to)? != Some(Kind::Function)
-        {
+        if self.kind_of(from)? != Some(Kind::Function) {
             return Ok(None);
         }
+        let users = match self.kind_of(to)? {
+            Some(Kind::Function) if access == Access::Any => Users::new(),
+            Some(Kind::Field | Kind::Global) => self.accessors(to, access)?,
+            _ => return Ok(None),
+        };
         let mut search = Search {
             walk: Walk::new(self, indirect),
             next: HashMap::new(),
             remaining: usize::MAX,
+            users,
         };
         let avoid = avoid.iter().copied().collect();
         let mut routes = Vec::new();
@@ -178,7 +190,22 @@ impl Query<'_> {
                     let Some(sym) = self.sym(step.id)? else {
                         return Ok(None);
                     };
-                    path.push(self.hop(sym, chain.get(i + 1).copied())?);
+                    let next = chain.get(i + 1).copied();
+                    let site = search
+                        .users
+                        .get(&sym.id)
+                        .filter(|_| next.is_some_and(|n| n.id == to));
+                    let hop = if let Some(user) = site {
+                        let mut hop = self.hop(sym, None)?;
+                        hop.file = Some(user.first.file);
+                        hop.line = Some(user.first.line);
+                        hop.path = Some(self.file_path(user.first.file)?);
+                        hop.access = Some(user.first.roles);
+                        hop
+                    } else {
+                        self.hop(sym, next)?
+                    };
+                    path.push(hop);
                 }
                 routes.push(path);
             }

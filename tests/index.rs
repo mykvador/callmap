@@ -404,3 +404,80 @@ fn read_only_queries_resolve_names_and_explain_pointer_hops() {
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn traces_specific_field_accesses_to_their_source_lines() {
+    let root = copy_fixture("devices", "access");
+    std::fs::write(
+        root.join("states.c"),
+        r#"struct task { int state; };
+int count;
+void writer(struct task *p) {
+    count = p->state;
+    p->state = 2;
+}
+int observe(struct task *p) { return p->state; }
+void inc(struct task *p) { p->state++; }
+int *escape(struct task *p) { count = p->state; return &p->state; }
+void start(struct task *p) { writer(p); inc(p); observe(p); escape(p); }
+"#,
+    )
+    .unwrap();
+    index(&root);
+    let read = |args: &[&str]| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .args(args)
+            .arg(&root)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    for (mode, expected) in [
+        ("read-only", vec!["observe"]),
+        ("write", vec!["inc", "writer"]),
+        ("read", vec!["escape", "inc", "observe", "writer"]),
+        ("update", vec!["inc"]),
+        ("address", vec!["escape"]),
+    ] {
+        let result = read(&["impact", "task.state", "--depth", "1", "--access", mode]);
+        let names: Vec<_> = result["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["sym"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, expected, "{mode}");
+    }
+    let report = read(&["impact", "task.state", "--access", "write"]);
+    assert_eq!(report["rows"][1]["site"]["line"], 5);
+    assert_eq!(report["total"], 3);
+    let path = read(&[
+        "path",
+        "start",
+        "task->state",
+        "--access",
+        "write",
+        "--avoid",
+        "inc",
+    ]);
+    let route = &path["routes"][0];
+    assert_eq!(route[1]["line"], 5);
+    assert_eq!(route[1]["access"], 16);
+    assert_eq!(route[1]["path"], "states.c");
+    assert_eq!(route[2]["sym"]["name"], "state");
+    assert_eq!(
+        read(&["path", "writer", "count", "--access", "write"])["routes"][0][0]["line"],
+        4
+    );
+    assert_eq!(
+        read(&["path", "writer", "task.state", "--access", "read-only"])["routes"],
+        serde_json::json!([])
+    );
+    let _ = std::fs::remove_dir_all(root);
+}

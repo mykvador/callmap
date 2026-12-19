@@ -1,19 +1,21 @@
 import * as api from "./api.ts";
 import { h } from "./dom.ts";
 import { search } from "./search.ts";
-import { label } from "./names.ts";
+import { accessFilter } from "./access.ts";
+import { access, label } from "./names.ts";
 
 export function pathView(
   from: number,
   to: number,
   indirect: boolean,
   go: (id: number) => void,
-  open: (hop: api.Hop) => Promise<void>,
+  open: (hop: api.Hop, focus?: number) => Promise<void>,
 ) {
   const result = h("section", { class: "journey", "aria-live": "polite" });
   const run = h("button", { class: "primary" }, "Trace path");
   const possible = h("input", { type: "checkbox", checked: indirect });
   const ids = [from, to];
+  const mode = accessFilter();
   const query = new URLSearchParams(location.hash.split("?")[1]);
   const skipped = [
     ...new Set(
@@ -36,7 +38,7 @@ export function pathView(
       id: "endpoint-" + i,
       autocomplete: "off",
       spellcheck: "false",
-      placeholder: "Function name",
+      placeholder: i === 0 ? "Function name" : "Function, field or global",
       role: "combobox",
       "aria-expanded": "false",
       "aria-autocomplete": "list",
@@ -45,13 +47,21 @@ export function pathView(
     const list = h("ul", { id: "matches-" + i, class: "results", hidden: true, role: "listbox" });
     const where = h("small");
     const select = (sym: api.Hit) => {
-      input.value = sym.name;
+      input.value = label(sym, true);
+      if (i === 1) {
+        mode.setTarget(sym.kind);
+        swap.disabled = !mode.select.hidden;
+      }
       ids[i] = sym.id;
       where.textContent = sym.path ? sym.path + ":" + sym.line : "External";
       where.title = where.textContent;
     };
     input.oninput = () => {
       ids[i] = 0;
+      if (i === 1) {
+        mode.setTarget();
+        swap.disabled = false;
+      }
       where.textContent = "";
       reset();
     };
@@ -64,7 +74,7 @@ export function pathView(
         if (run.disabled) fields[1 - i].input.focus();
         else run.focus();
       },
-      true,
+      i === 0 ? "function" : "target",
     );
     return {
       input,
@@ -94,25 +104,24 @@ export function pathView(
     h("div", { class: "eyebrow" }, "Call graph"),
     h("h1", null, "Find a path"),
     h("div", { class: "endpoints" }, fields[0].node, swap, fields[1].node),
-    h("div", { class: "options" }, h("label", null, possible, "Include possible pointer calls"), run),
+    h("div", { class: "options" }, h("label", null, possible, "Include possible pointer calls"), mode.select, run),
     exclusions,
     result,
   );
-  possible.onchange = reset;
+  possible.onchange = mode.select.onchange = reset;
   const navigate = (ignored: number[]) => {
-    const hash =
-      "#/path/" +
-      ids.join("/") +
-      "/" +
-      Number(possible.checked) +
-      (ignored.length ? "?skip=" + ignored.join(",") : "");
+    const params = [];
+    if (ignored.length) params.push("skip=" + ignored.join(","));
+    if (mode.value !== "any") params.push("access=" + mode.value);
+    const suffix = params.length ? "?" + params.join("&") : "";
+    const hash = "#/path/" + ids.join("/") + "/" + Number(possible.checked) + suffix;
     if (hash === location.hash) load();
     else location.hash = hash;
   };
   run.onclick = () => navigate(skipped.filter((id) => !ids.includes(id)));
   const error = () =>
     result.replaceChildren(
-      h("p", { class: "warn" }, "Could not load this path. Check the index and choose both functions again."),
+      h("p", { class: "warn" }, "Could not load this path. Check the index and choose both endpoints again."),
     );
   async function load() {
     const stamp = ++version;
@@ -133,7 +142,7 @@ export function pathView(
       }
       run.disabled = false;
       const [response, ignored] = await Promise.all([
-        api.routes(from, to, indirect, skipped),
+        api.routes(from, to, indirect, skipped, mode.value),
         Promise.all(skipped.map((id) => api.brief(id).catch(() => null))),
       ]);
       if (stamp !== version || !view.isConnected) return;
@@ -186,10 +195,11 @@ export function pathView(
           });
         const hops = routes[active];
         const count = hops.length - 1;
+        const unit = mode.select.hidden ? "call" : "step";
         const summary = h(
           "h2",
           null,
-          count === 0 ? "Same function" : count + (count === 1 ? " call" : " calls"),
+          count === 0 ? "Same function" : count + " " + unit + (count === 1 ? "" : "s"),
           h("small", null, hops.some((s) => s.via) ? "Possible path" : "Direct path"),
         );
         const steps = h("ol");
@@ -198,12 +208,12 @@ export function pathView(
           const source = h(
             "button",
             { class: "inspect", title: "Show source" },
-            h("b", null, sym.name),
+            h("b", null, label(sym, true)),
             h("small", null, hop.path ? hop.path + ":" + (hop.line ?? sym.line) : "External"),
           );
           source.onclick = () => {
             for (const b of nodes) b.setAttribute("aria-current", String(source === b));
-            open(hop).catch(error);
+            open(hop, hop.via?.id ?? hops[i + 1]?.sym.id).catch(error);
           };
           source.disabled = hop.file == null;
           const step = h(
@@ -214,6 +224,7 @@ export function pathView(
               "div",
               { class: "hop" },
               source,
+              hop.access ? h("span", { class: "certainty" }, access(hop.access) || "calls") : null,
               i > 0 && i < count && skipped.length < 64
                 ? h(
                     "button",

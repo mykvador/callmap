@@ -2,6 +2,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 mod calls;
+pub use calls::Access;
 mod diagnostics;
 mod selector;
 use std::path::Path;
@@ -1024,7 +1025,7 @@ void tie(void){via(); also();}
             1
         );
         let paths = q
-            .paths(id("branch"), id("leaf"), false, 5, &[])
+            .paths(id("branch"), id("leaf"), false, 5, &[], Access::Any)
             .unwrap()
             .unwrap();
         let names: Vec<_> = paths
@@ -1041,16 +1042,30 @@ void tie(void){via(); also();}
         assert!(names.contains(&vec!["branch", "middle", "leaf"]));
         assert!(names.contains(&vec!["branch", "other", "leaf"]));
         let paths = q
-            .paths(id("branch"), id("leaf"), false, 5, &[id("middle")])
+            .paths(
+                id("branch"),
+                id("leaf"),
+                false,
+                5,
+                &[id("middle")],
+                Access::Any,
+            )
             .unwrap()
             .unwrap();
         assert_eq!(paths.routes.len(), 1);
         assert_eq!(paths.routes[0][1].sym.name, "other");
-        let paths = q.paths(id("tie"), id("a"), true, 3, &[]).unwrap().unwrap();
+        let paths = q
+            .paths(id("tie"), id("a"), true, 3, &[], Access::Any)
+            .unwrap()
+            .unwrap();
         assert_eq!(paths.routes.len(), 2);
         assert!(paths.routes[0].iter().all(|h| h.via.is_none()));
         assert!(paths.routes[1][1].via.is_some());
-        let impact = |name: &str, d, p, f: &str| q.impact(id(name), d, p, f, 0).unwrap().unwrap();
+        let impact = |name: &str, d, p, f: &str| {
+            q.impact(id(name), d, p, f, 0, Access::Any)
+                .unwrap()
+                .unwrap()
+        };
         let leaf = impact("leaf", 4, false, "");
         assert_eq!(
             (leaf.total, leaf.immediate, leaf.possible, leaf.files),

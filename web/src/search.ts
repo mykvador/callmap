@@ -6,7 +6,7 @@ export function search(
   input: HTMLInputElement,
   list: HTMLUListElement,
   go: (id: number, hit: api.Hit) => void,
-  functions: boolean = false,
+  kind: "" | "function" | "target" = "",
 ) {
   let hits: api.Hit[] = [];
   let selected = 0;
@@ -42,7 +42,7 @@ export function search(
     }
     hits.forEach((hit, i) => {
       const where = hit.path ? `${hit.path}${hit.line ? `:${hit.line}` : ""}` : "outside the project";
-      const kind = hit.parent ? `${kindName(hit.kind)} in ${hit.parent}` : kindName(hit.kind);
+      const category = hit.parent ? `${kindName(hit.kind)} in ${hit.parent}` : kindName(hit.kind);
       list.append(
         h(
           "li",
@@ -53,8 +53,8 @@ export function search(
             onclick: () => pick(i),
             onmousemove: () => selected !== i && select(i),
           },
-          h("span", { class: "name" }, emphasise(label(hit), q)),
-          h("span", { class: "kind" }, kind),
+          h("span", { class: "name" }, emphasise(label(hit, kind === "target"), q.replace(/::|->/g, "."))),
+          h("span", { class: "kind" }, category),
           h("span", { class: "where" }, where),
         ),
       );
@@ -68,15 +68,12 @@ export function search(
     const n = ++asked;
     hits = [];
     close();
-    if (!q) {
-      hits = [];
-      close();
-      return;
-    }
+    if (!q) return;
     try {
-      const found = await api.search(q, functions ? "function" : "");
+      const found = await api.search(q, kind);
       if (n !== asked) return;
-      hits = functions ? found.filter((hit) => hit.kind === "function") : found;
+      hits = found;
+      if (document.activeElement !== input) return;
       show(q);
     } catch {
       if (n === asked) close();
@@ -105,7 +102,7 @@ export function search(
       input.setAttribute("aria-expanded", "true");
     }
   });
-  if (functions) return;
+  if (kind) return;
   document.addEventListener("keydown", (e) => {
     if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
     const t = e.target as HTMLElement;

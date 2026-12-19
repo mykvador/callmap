@@ -40,21 +40,25 @@ def snapshot(binary, project):
             data[key] = get(key)
         db = sqlite3.connect(project / ".callmap/index.db")
         functions = {}
-        for sid, name, kind in db.execute("SELECT id,name,kind FROM symbols"):
+        for sid, name, kind in db.execute("SELECT id,name,kind FROM symbols ORDER BY id"):
             key = f"symbol?id={sid}"
             data[key] = get(key)
             if kind == 1:
                 functions[name] = sid
-            if kind in (1, 6, 8):
-                for mode in (0, 1):
-                    data[f"impact:{sid}:{mode}"] = get(f"impact?id={sid}&indirect={mode}&depth=12")
-        for a in functions.values():
-            for b in functions.values():
-                for mode in (0, 1):
-                    key = f"paths?from={a}&to={b}&indirect={mode}&limit=5"
-                    result = get(key)
-                    if result["routes"]:
-                        data[key] = result
+            if kind not in (1, 6, 8):
+                continue
+            modes = ("any",) if kind == 1 else ("any", "read", "read-only", "write", "update", "address")
+            for indirect in (0, 1):
+                for access in modes:
+                    opts = f"indirect={indirect}&access={access}"
+                    impact = get(f"impact?id={sid}&{opts}&depth=12")
+                    data[f"impact:{sid}:{indirect}:{access}"] = impact
+                    sources = [row["sym"]["id"] for row in impact["rows"]]
+                    if kind == 1:
+                        sources.append(sid)
+                    for source in sources:
+                        key = f"paths?from={source}&to={sid}&{opts}&limit=5"
+                        data[key] = get(key)
         for a, b, kind in db.execute("""
             SELECT src,dst,kind FROM edges UNION
             SELECT e.src,s.parent,4 FROM edges e JOIN symbols s ON e.dst=s.id

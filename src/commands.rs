@@ -5,7 +5,7 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 
 use crate::model::{Kind, role};
-use crate::query::{Item, Query};
+use crate::query::{Access, Item, Query};
 use crate::{compdb, db, search::Names};
 
 #[derive(Args)]
@@ -43,7 +43,7 @@ pub enum Request {
         #[command(flatten)]
         input: Input,
     },
-    #[command(about = "Trace calls between two functions")]
+    #[command(about = "Trace a path to a function, field or global")]
     Path {
         from: String,
         to: String,
@@ -51,6 +51,13 @@ pub enum Request {
         input: Input,
         #[arg(long, help = "Consider possible calls through pointers")]
         indirect: bool,
+        #[arg(
+            long,
+            value_enum,
+            default_value = "any",
+            help = "Filter accesses to a field or global"
+        )]
+        access: Access,
         #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=5), help = "Number of alternative routes including the shortest")]
         limit: u8,
         #[arg(long, help = "Omit a function from the search (repeatable)")]
@@ -65,6 +72,13 @@ pub enum Request {
         depth: u8,
         #[arg(long)]
         indirect: bool,
+        #[arg(
+            long,
+            value_enum,
+            default_value = "any",
+            help = "Filter accesses to a field or global"
+        )]
+        access: Access,
         #[arg(long, default_value = "")]
         filter: String,
         #[arg(long, default_value_t = 0)]
@@ -185,7 +199,7 @@ impl Request {
                     query, kind, limit, ..
                 } => {
                     let names = Names::load(&tx, &root)?;
-                    let hits = names.search(query, *limit, *kind);
+                    let hits = names.search(query, *limit, kind.as_slice());
                     if input.json {
                         json(&mut out, &hits)?;
                         return Ok(());
@@ -235,6 +249,7 @@ impl Request {
                     from,
                     to,
                     indirect,
+                    access: mode,
                     limit,
                     avoid,
                     ..
@@ -247,10 +262,12 @@ impl Request {
                     let r = q
                         .paths(
                             function(from)?,
-                            function(to)?,
+                            q.select(to, &[Kind::Function, Kind::Field, Kind::Global])?
+                                .id,
                             *indirect,
                             *limit as usize,
                             &omitted,
+                            *mode,
                         )?
                         .ok_or("invalid endpoints")?;
                     if input.json {
@@ -261,11 +278,21 @@ impl Request {
                         writeln!(out, "No path found in this index")?;
                     }
                     for (index, path) in r.routes.iter().enumerate() {
-                        writeln!(out, "Route {} ({} calls)", index + 1, path.len() - 1)?;
+                        let unit = if path.iter().any(|hop| hop.access.is_some()) {
+                            "step"
+                        } else {
+                            "call"
+                        };
+                        let count = path.len() - 1;
+                        let suffix = if count == 1 { "" } else { "s" };
+                        writeln!(out, "Route {} ({count} {unit}{suffix})", index + 1)?;
                         for hop in path {
                             let file = hop.path.as_deref().unwrap_or("external");
                             let line = hop.line.map(|n| format!(":{n}")).unwrap_or_default();
-                            write!(out, "  {}  {file}{line}", hop.sym.name)?;
+                            write!(out, "  {}  {file}{line}", hop.sym.qualified())?;
+                            if let Some(roles) = hop.access {
+                                write!(out, "  {}", access(roles))?;
+                            }
                             if let Some(slot) = &hop.via {
                                 write!(out, "  possible via {}", slot.qualified())?;
                             }
@@ -290,13 +317,14 @@ impl Request {
                     symbol,
                     depth,
                     indirect,
+                    access: mode,
                     filter,
                     offset,
                     ..
                 } => {
                     let s = q.select(symbol, &[Kind::Function, Kind::Field, Kind::Global])?;
                     let r = q
-                        .impact(s.id, *depth as usize, *indirect, filter, *offset)?
+                        .impact(s.id, *depth as usize, *indirect, filter, *offset, *mode)?
                         .ok_or("impact unavailable")?;
                     if input.json {
                         json(&mut out, &r)?;

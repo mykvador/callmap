@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -37,6 +37,7 @@ pub fn load(path: &Path) -> io::Result<Vec<Unit>> {
 
     let db = canonical(path)?;
     let base = db.parent().unwrap_or(Path::new("."));
+    let mut flags = Flags::new();
     let mut seen = BTreeSet::new();
     let mut units = Vec::new();
     for e in entries {
@@ -55,7 +56,7 @@ pub fn load(path: &Path) -> io::Result<Vec<Unit>> {
         let file = absolute(&dir, &e.file);
         if seen.insert(file.clone()) {
             units.push(Unit {
-                args: sanitize(&raw, &dir),
+                args: flags.sanitize(&raw, &dir),
                 file,
             });
         }
@@ -186,110 +187,130 @@ fn msvc_flag(arg: &str) -> String {
     arg.to_owned()
 }
 
-pub fn sanitize(raw: &[String], dir: &Path) -> Vec<String> {
-    let mut out = vec!["-xc".to_string()];
-    let msvc = raw.first().is_some_and(|s| is_msvc(s));
-    let mut it = raw.iter().skip(1);
-    while let Some(a) = it.next() {
-        if msvc && a == "/link" {
-            break;
-        }
-        let converted;
-        let a = if msvc && a.starts_with('/') {
-            converted = msvc_flag(a);
-            converted.as_str()
-        } else {
-            a.as_str()
-        };
-        if matches!(
-            a,
-            "-o" | "-MF" | "-MT" | "-MQ" | "-x" | "-Xclang" | "-include-pch"
-        ) {
-            it.next();
-            continue;
-        }
-        let sysroot = match a {
-            "--sysroot" => it.next().map(String::as_str),
-            _ => a.strip_prefix("--sysroot="),
-        };
-        if let Some(value) = sysroot {
-            let root = absolute(dir, Path::new(value));
-            out.push(format!("--sysroot={}", root.display()));
-            continue;
-        }
-        let path_flag = [
-            "-I",
-            "-isystem",
-            "-isysroot",
-            "-iquote",
-            "-idirafter",
-            "-include",
-            "-imacros",
-        ]
-        .into_iter()
-        .find(|f| a.starts_with(f));
-
-        if let Some(flag) = path_flag {
-            let value = if a.len() > flag.len() {
-                Some(&a[flag.len()..])
-            } else {
-                it.next().map(String::as_str)
-            };
-            if let Some(v) = value {
-                let v = absolute(dir, Path::new(v));
-                if flag == "-I" {
-                    out.push(format!("-I{}", v.display()));
-                } else {
-                    out.push(flag.to_string());
-                    out.push(v.display().to_string());
-                }
-            }
-            continue;
-        }
-
-        if matches!(a, "-D" | "-U" | "-target" | "--target" | "-arch") {
-            if let Some(v) = it.next() {
-                out.push(a.to_string());
-                out.push(v.clone());
-            }
-            continue;
-        }
-
-        let keep = a.starts_with("-D")
-            || a.starts_with("-U")
-            || a.starts_with("-std=")
-            || a.starts_with("--target=")
-            || a.starts_with("-march=")
-            || a.starts_with("-mcpu=")
-            || a.starts_with("-O")
-            || a.starts_with("-fno-builtin-")
-            || matches!(
-                a,
-                "-nostdinc"
-                    | "-nostdlibinc"
-                    | "-ffreestanding"
-                    | "-fms-extensions"
-                    | "-fplan9-extensions"
-                    | "-fno-builtin"
-                    | "-funsigned-char"
-                    | "-fsigned-char"
-                    | "-fshort-wchar"
-                    | "-fgnu89-inline"
-                    | "-fcommon"
-                    | "-fno-common"
-                    | "-m32"
-                    | "-m64"
-                    | "-pthread"
-            );
-        if keep {
-            out.push(a.to_string());
-        }
-    }
-    out.extend(defaults());
-    out
+struct Flags {
+    paths: HashMap<PathBuf, String>,
+    defaults: Vec<String>,
 }
 
-pub fn split_command(cmd: &str) -> Vec<String> {
+impl Flags {
+    fn new() -> Self {
+        Self {
+            paths: HashMap::new(),
+            defaults: defaults(),
+        }
+    }
+
+    fn path(&mut self, dir: &Path, value: &str) -> &str {
+        self.paths
+            .entry(dir.join(value))
+            .or_insert_with_key(|p| canonical(p).as_deref().unwrap_or(p).display().to_string())
+    }
+
+    fn sanitize(&mut self, raw: &[String], dir: &Path) -> Vec<String> {
+        let mut out = vec!["-xc".to_string()];
+        let msvc = raw.first().is_some_and(|s| is_msvc(s));
+        let mut it = raw.iter().skip(1);
+        while let Some(a) = it.next() {
+            if msvc && a == "/link" {
+                break;
+            }
+            let converted;
+            let a = if msvc && a.starts_with('/') {
+                converted = msvc_flag(a);
+                converted.as_str()
+            } else {
+                a.as_str()
+            };
+            if matches!(
+                a,
+                "-o" | "-MF" | "-MT" | "-MQ" | "-x" | "-Xclang" | "-include-pch"
+            ) {
+                it.next();
+                continue;
+            }
+            let sysroot = match a {
+                "--sysroot" => it.next().map(String::as_str),
+                _ => a.strip_prefix("--sysroot="),
+            };
+            if let Some(value) = sysroot {
+                let root = self.path(dir, value);
+                out.push(format!("--sysroot={root}"));
+                continue;
+            }
+            let path_flag = [
+                "-I",
+                "-isystem",
+                "-isysroot",
+                "-iquote",
+                "-idirafter",
+                "-include",
+                "-imacros",
+            ]
+            .into_iter()
+            .find(|f| a.starts_with(f));
+
+            if let Some(flag) = path_flag {
+                let value = if a.len() > flag.len() {
+                    Some(&a[flag.len()..])
+                } else {
+                    it.next().map(String::as_str)
+                };
+                if let Some(v) = value {
+                    let path = self.path(dir, v);
+                    if flag == "-I" {
+                        out.push(format!("-I{path}"));
+                    } else {
+                        out.push(flag.to_string());
+                        out.push(path.to_owned());
+                    }
+                }
+                continue;
+            }
+
+            if matches!(a, "-D" | "-U" | "-target" | "--target" | "-arch") {
+                if let Some(v) = it.next() {
+                    out.push(a.to_string());
+                    out.push(v.clone());
+                }
+                continue;
+            }
+
+            let keep = a.starts_with("-D")
+                || a.starts_with("-U")
+                || a.starts_with("-std=")
+                || a.starts_with("--target=")
+                || a.starts_with("-march=")
+                || a.starts_with("-mcpu=")
+                || a.starts_with("-O")
+                || a.starts_with("-fno-builtin-")
+                || matches!(
+                    a,
+                    "-nostdinc"
+                        | "-nostdlibinc"
+                        | "-ffreestanding"
+                        | "-fms-extensions"
+                        | "-fplan9-extensions"
+                        | "-fno-builtin"
+                        | "-funsigned-char"
+                        | "-fsigned-char"
+                        | "-fshort-wchar"
+                        | "-fgnu89-inline"
+                        | "-fcommon"
+                        | "-fno-common"
+                        | "-m32"
+                        | "-m64"
+                        | "-pthread"
+                );
+            if keep {
+                out.push(a.to_string());
+            }
+        }
+        out.extend_from_slice(&self.defaults);
+        out
+    }
+}
+
+fn split_command(cmd: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     let mut has = false;
@@ -368,7 +389,7 @@ mod tests {
         assert_eq!(args[0], r"D:\Build Tools\CL.exe");
         assert_eq!(args[6], "/Fobuild\\");
         let dir = Path::new("project");
-        let flags = sanitize(&args, dir);
+        let flags = Flags::new().sanitize(&args, dir);
         assert_eq!(&flags[..3], ["-xc", "-DX=42", "-UFOO"]);
         assert_eq!(flags[3], format!("-I{}", dir.join(r"inc\lib").display()));
         assert_eq!(flags[4], format!("-I{}", dir.join("some dir").display()));
@@ -381,7 +402,7 @@ mod tests {
             "cc --sysroot=sdk -target arm64-apple-darwin -arch arm64 -include-pch pch.h -isysroot osx /Users/joe/main.c",
         );
         let dir = Path::new("project");
-        let flags = sanitize(&args, dir);
+        let flags = Flags::new().sanitize(&args, dir);
         assert_eq!(flags[1], format!("--sysroot={}", dir.join("sdk").display()));
         assert_eq!(
             &flags[2..7],
@@ -404,7 +425,7 @@ mod tests {
             .map(String::from)
             .collect();
         let dir = Path::new("/src");
-        let got = sanitize(&raw, dir);
+        let got = Flags::new().sanitize(&raw, dir);
         let include = dir.join("include").display().to_string();
         let sys = dir.join("sys").display().to_string();
         assert_eq!(

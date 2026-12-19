@@ -1,0 +1,137 @@
+import argparse
+import shutil
+import subprocess
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+
+from playwright.sync_api import expect, sync_playwright
+
+
+@contextmanager
+def serve(binary, root):
+    args = [binary, "open", root, "--watch", "--port", "0", "--no-browser"]
+    process = subprocess.Popen(args, stderr=subprocess.PIPE, text=True, encoding="utf8")
+    try:
+        for line in process.stderr:
+            if line.startswith("serving on "):
+                yield line.split()[2].rstrip(",")
+                return
+            print(line, end="")
+        raise RuntimeError("callmap exited before serving")
+    finally:
+        process.terminate()
+        process.wait()
+
+
+def choose(page, target, name):
+    page.locator("#" + target).fill(name)
+    expect(page.locator("#" + target + "-hit-0")).to_be_visible()
+    page.locator("#" + target).press("Enter")
+
+
+def check_routes(page, url):
+    page.goto(url + "#/")
+    panel = page.locator(".examples")
+    expect(panel).to_contain_text("device.refs")
+    expect(page.locator(".row.at")).to_contain_text("dev->refs++")
+    panel.get_by_text("Callback", exact=True).click()
+    panel.locator(".open-example").click()
+    expect(page.locator(".journey .hop")).to_have_count(3)
+    page.locator(".via summary").click()
+    expect(page.locator(".via button")).to_have_count(2)
+    page.locator(".via button").last.click()
+    expect(page.locator(".row.at")).to_contain_text("register_handler(on_event)")
+    page.locator(".journey .inspect").nth(1).click()
+    path = page.url
+    page.keyboard.press("b")
+    expect(page.locator(".save-path")).to_have_attribute("aria-pressed", "true")
+    with page.expect_download() as event:
+        page.get_by_title("Download path as Markdown").click()
+    report = event.value.path().read_text(encoding="utf8")
+    assert "may call" in report and "on_event" in report and "handler" in report
+    page.locator(".journey .explore").nth(1).click()
+    expect(page.locator(".vertex.root .node-name")).to_have_text("dispatch")
+    page.reload()
+    page.locator(".resume-path").click()
+    expect(page).to_have_url(path)
+    expect(page.locator(".inspect[aria-current=true] b")).to_have_text("dispatch")
+    page.keyboard.press("b")
+    expect(page.locator("#saved b")).to_have_count(0)
+
+    page.locator("#trace").click()
+    choose(page, "endpoint-0", "main")
+    choose(page, "endpoint-1", "device->refs")
+    page.get_by_label("Access type").select_option("write")
+    page.locator(".finder .primary").click()
+    page.locator(".hop:has(.certainty) .inspect").click()
+    expect(page.locator(".row.at")).to_contain_text("dev->refs++")
+    page.locator(".hop .explore").last.click()
+    page.locator(".map-impact").click()
+    expect(page.locator(".metrics strong").first).to_have_text("1")
+    page.get_by_label("Access type").select_option("read-only")
+    expect(page.locator(".metrics strong").first).to_have_text("0")
+    page.get_by_label("Access type").select_option("update")
+    expect(page.locator(".callers .hop")).to_have_count(2)
+    page.locator(".callers .hop").last.get_by_text("Path", exact=True).click()
+    expect(page.locator(".journey .certainty")).to_contain_text("writes")
+    assert "access=update" in page.url
+    page.set_viewport_size({"width": 375, "height": 812})
+    page.locator(".hop .explore").first.click()
+    expect(page.locator(".vertex.root .node-name")).to_have_text("main")
+    assert page.locator("body").evaluate("e => e.scrollWidth <= innerWidth")
+    page.get_by_role("tab", name="Code").first.click()
+    expect(page.locator(".row.at")).to_contain_text("main(void)")
+
+
+def check_watch(page, url, root):
+    page.set_viewport_size({"width": 1320, "height": 820})
+    page.goto(url + "#/")
+    choose(page, "q", "dispatch")
+    expect(page.locator(".vertex .node-name", has_text="on_event")).to_have_count(1)
+    page.get_by_title("Zoom in").click()
+    expect(page.locator(".scale")).not_to_have_text("100%")
+    zoom = page.locator(".scale").inner_text()
+    page.evaluate("window.loadedOnce = true")
+    source = root / "main.c"
+    source.write_text(source.read_text().replace("on_event", "after_save"))
+    expect(page.locator(".vertex .node-name", has_text="after_save")).to_have_count(1, timeout=15000)
+    expect(page.locator(".vertex .node-name", has_text="on_event")).to_have_count(0)
+    assert page.evaluate("window.loadedOnce")
+    expect(page.locator(".scale")).to_have_text(zoom)
+
+
+def test(browser, url, root=None):
+    errors = []
+    page = browser.new_page(viewport={"width": 1320, "height": 820}, reduced_motion="reduce")
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("response", lambda res: errors.append(res.status) if res.status >= 400 else None)
+    if root is None:
+        page.on("request", lambda req: errors.append(req.url) if req.url.startswith("http") else None)
+    try:
+        check_routes(page, url)
+        if root:
+            check_watch(page, url, root)
+        assert not errors, errors
+    finally:
+        page.context.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("demo", type=Path)
+    args = parser.parse_args()
+    with sync_playwright() as playwright, tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp) / "devices"
+        fixture = Path(__file__).resolve().parent / "fixtures/devices"
+        shutil.copytree(fixture, root, ignore=shutil.ignore_patterns(".callmap"))
+        browser = playwright.chromium.launch(channel="chrome")
+        with serve(args.binary.resolve(), root) as url:
+            test(browser, url, root)
+        test(browser, args.demo.resolve().as_uri())
+        browser.close()
+
+
+if __name__ == "__main__":
+    main()

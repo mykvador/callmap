@@ -1,5 +1,6 @@
 import argparse
 import json
+import sqlite3
 import statistics
 import subprocess
 import time
@@ -40,6 +41,18 @@ def benchmark(binary, root):
     edits = []
     timings = []
     original = sample.read_bytes()
+
+    def original_sites():
+        with sqlite3.connect(root / ".callmap/index.db") as conn:
+            return conn.execute(
+                "SELECT o.rowid FROM occurrences o JOIN units u ON o.unit=u.id "
+                "WHERE u.file=? AND o.start<? AND o.file=(SELECT id FROM files WHERE path=?) "
+                "ORDER BY o.rowid",
+                (str(sample), len(original), str(sample)),
+            ).fetchall()
+
+    baseline = original_sites()
+    assert len(baseline) > 100
     try:
         for i in range(3):
             function = f"callmap_probe_{i}"
@@ -48,6 +61,7 @@ def benchmark(binary, root):
             edit = index()
             print("One edit", edit, flush=True)
             assert edit["parsed"] == 1 and not edit["broken"]
+            assert original_sites() == baseline
             added = run(binary, root, "path", "callmap_entry", function)
             assert len(added["routes"][0]) == 2
             edits.append(edit["wall_seconds"])
@@ -73,6 +87,7 @@ def benchmark(binary, root):
         "c_units": len(sources),
         "first": first,
         "warm": warm,
+        "unchanged_sites": len(baseline),
         "median_edit_seconds": statistics.median(edits),
         "edit_seconds": edits,
         "edit_timings": timings,

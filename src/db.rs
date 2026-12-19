@@ -7,6 +7,9 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use crate::extract::{Claims, NONE, TuFacts, preferred_name};
 use crate::model::{EdgeKind, Kind, flag, role};
 
+mod occurrences;
+use occurrences::{Occurrences, Site};
+
 pub type Result<T> = rusqlite::Result<T>;
 
 const SCHEMA_VERSION: i64 = 11;
@@ -340,10 +343,7 @@ impl<'c> Writer<'c> {
         }
 
         let map = |x: u32| (x != NONE).then(|| ids[x as usize]);
-        let mut occ = self.conn.prepare_cached(
-            "INSERT INTO occurrences (unit, file, start, len, line, symbol, role, container, receiver, element)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        )?;
+        let mut occ = Occurrences::load(self.conn, unit)?;
         let mut asg = self.conn.prepare_cached(
             "INSERT INTO assigns (unit, file, start, line, slot, value, container, element)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -377,18 +377,17 @@ impl<'c> Writer<'c> {
                 if o.symbol == NONE {
                     continue;
                 }
-                occ.execute(params![
-                    unit,
+                occ.record(Site {
                     file,
-                    o.start,
-                    o.len,
-                    o.line,
-                    ids[o.symbol as usize],
-                    o.role,
-                    map(o.container),
-                    map(o.receiver),
-                    o.element
-                ])?;
+                    start: o.start,
+                    len: o.len,
+                    line: o.line,
+                    symbol: ids[o.symbol as usize],
+                    role: o.role,
+                    container: map(o.container),
+                    receiver: map(o.receiver),
+                    element: o.element,
+                })?;
             }
             for a in &f.assigns {
                 asg.execute(params![
@@ -404,6 +403,7 @@ impl<'c> Writer<'c> {
             }
         }
 
+        occ.finish(self.conn)?;
         let mut dep = self.conn.prepare_cached(
             "INSERT OR IGNORE INTO unit_deps (unit, file, reached) VALUES (?1, ?2, ?3)",
         )?;
@@ -436,16 +436,34 @@ pub fn stat(path: &str) -> (i64, i64) {
     }
 }
 
-pub fn touch(conn: &Connection, unit: i64) -> Result<()> {
+pub fn track_changes(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "CREATE TEMP TRIGGER unplaced AFTER UPDATE OF file ON main.symbols
+         WHEN old.file IS NOT NULL AND new.file IS NULL
+         BEGIN
+             INSERT OR IGNORE INTO placed VALUES (new.id);
+         END;",
+    )?;
+    for (event, row) in [("INSERT", "new"), ("DELETE", "old")] {
+        conn.execute_batch(&format!(
+            "CREATE TEMP TRIGGER track_{event} AFTER {event} ON main.occurrences
+             BEGIN
+                 INSERT OR IGNORE INTO changed VALUES ({row}.file);
+                 INSERT OR IGNORE INTO sources SELECT {row}.container WHERE {row}.container IS NOT NULL;
+                 INSERT OR IGNORE INTO placed SELECT {row}.symbol WHERE {row}.role & 3 != 0;
+                 INSERT OR IGNORE INTO touched VALUES ({row}.symbol);
+                 INSERT OR IGNORE INTO touched SELECT {row}.container WHERE {row}.container IS NOT NULL;
+             END;"
+        ))?;
+    }
+    Ok(())
+}
+
+pub fn touch_assignments(conn: &Connection, unit: i64) -> Result<()> {
     for sql in [
-        "INSERT OR IGNORE INTO touched SELECT symbol FROM occurrences WHERE unit=?1",
-        "INSERT OR IGNORE INTO placed SELECT symbol FROM occurrences WHERE unit=?1 AND role & 3 != 0",
-        "INSERT OR IGNORE INTO touched SELECT container FROM occurrences WHERE unit=?1 AND container IS NOT NULL",
         "INSERT OR IGNORE INTO touched SELECT slot FROM assigns WHERE unit=?1",
         "INSERT OR IGNORE INTO touched SELECT value FROM assigns WHERE unit=?1",
-        "INSERT OR IGNORE INTO sources SELECT container FROM occurrences WHERE unit=?1 AND container IS NOT NULL",
         "INSERT OR IGNORE INTO sources SELECT slot FROM assigns WHERE unit=?1",
-        "INSERT OR IGNORE INTO changed SELECT file FROM occurrences WHERE unit=?1",
     ] {
         conn.prepare_cached(sql)?.execute([unit])?;
     }

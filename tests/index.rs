@@ -553,3 +553,43 @@ void local(void) { const action v[] = {begin, end}; v[0](); }
     assert_eq!(after["routes"][0][0]["evidence"][0]["line"], 8);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn an_edit_reuses_unchanged_sites_and_drops_removed_calls() {
+    let root = copy_fixture("devices", "site-delta");
+    let path = root.join("extra.c");
+    let base =
+        "#define AGAIN(f) f(); f()\nvoid keep(void) {}\nvoid steady(void) { AGAIN(keep); }\n";
+    let change = |body: &str| {
+        std::fs::write(&path, format!("{base}{body}\n")).unwrap();
+        index(&root);
+    };
+    let sites = || {
+        let conn = Connection::open(root.join(".callmap/index.db")).unwrap();
+        conn.prepare(
+            "SELECT o.rowid FROM occurrences o JOIN symbols s ON s.id=o.container
+             WHERE s.name='steady' AND o.role & 4!=0 ORDER BY o.rowid",
+        )
+        .unwrap()
+        .query_map([], |r| r.get::<_, i64>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
+    };
+    let cb = |name: &str| edges(&root).contains(&("changing".into(), CALL, name.into()));
+    change("void changing(void) { keep(); }");
+    let old = sites();
+    assert_eq!(old.len(), 2);
+    assert!(cb("keep"));
+    change("void changing(void) { steady(); }");
+    assert_eq!(sites(), old);
+    assert!(!cb("keep"));
+    assert!(cb("steady"));
+    change("");
+    assert_eq!(sites(), old);
+    assert!(!cb("steady"));
+    std::fs::remove_file(path).unwrap();
+    index(&root);
+    assert!(sites().is_empty());
+    let _ = std::fs::remove_dir_all(root);
+}

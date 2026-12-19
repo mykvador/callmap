@@ -68,10 +68,11 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         CREATE TEMP TABLE touched(symbol INTEGER PRIMARY KEY);
         CREATE TEMP TABLE placed(symbol INTEGER PRIMARY KEY);
         CREATE TEMP TABLE sources(id INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE replacing(id INTEGER PRIMARY KEY);
         CREATE TEMP TABLE changed(id INTEGER PRIMARY KEY);",
     )
     .map_err(sql)?;
-    let (mut jobs, wiped) = plan(&conn, &units).map_err(sql)?;
+    let (mut jobs, changed) = plan(&conn, &units).map_err(sql)?;
     let mut timings = Timings {
         plan: started.elapsed().as_secs_f64(),
         ..Timings::default()
@@ -92,13 +93,13 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     let mut parsed = Vec::new();
     let mut progress = Progress::new(jobs.len(), opts.verbose);
     let mut rounds = 0;
-    if wiped {
+    if changed {
         loop {
             if jobs.is_empty() {
                 let now = Instant::now();
                 if !full {
                     for &unit in &parsed {
-                        db::touch(&conn, unit).map_err(sql)?;
+                        db::touch_assignments(&conn, unit).map_err(sql)?;
                     }
                 }
                 jobs = reconcile_definitions(&conn, &mut ambiguous, full).map_err(sql)?;
@@ -145,7 +146,7 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
              ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
             [commands],
         )?;
-        if wiped {
+        if changed {
             let now = Instant::now();
             db::collect_garbage(&conn, full)?;
             timings.garbage = now.elapsed().as_secs_f64();
@@ -163,7 +164,7 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         let now = Instant::now();
         let occurrences = db::reference_count(&conn, full)?;
         conn.execute_batch("COMMIT")?;
-        if wiped {
+        if changed {
             if parsed.len() * 10 >= units.len() {
                 conn.execute_batch("ANALYZE")?;
             }
@@ -183,7 +184,7 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         })
         .map_err(sql)?;
     Ok(Summary {
-        changed: wiped,
+        changed,
         units: units.len(),
         reindexed,
         failed,
@@ -250,7 +251,12 @@ fn parse(
                     progress.tick(path, &opts.root);
                 }
                 Done::Failed(unit, path, why) => {
-                    conn.execute("UPDATE units SET errors=1,failed=1,problem=?2,problem_file=NULL,problem_line=NULL WHERE id=?1",params![unit,&why])?;
+                    conn.execute("DELETE FROM occurrences WHERE unit=?1", [unit])?;
+                    conn.execute(
+                        "UPDATE units SET errors=1,failed=1,problem=?2,problem_file=NULL,problem_line=NULL
+                         WHERE id=?1",
+                        params![unit,&why],
+                    )?;
                     progress.tick(Some(&path), &opts.root);
                     round.failed.push((path, why));
                 }
@@ -344,8 +350,12 @@ fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<(Vec<Job>, bool)>
         .collect();
     dirty.extend(&gone);
 
-    wipe(conn, &dirty)?;
+    if !dirty.is_empty() && jobs.len() < units.len() {
+        db::track_changes(conn)?;
+    }
+    prepare_reindex(conn, &dirty)?;
     for u in &gone {
+        conn.execute("DELETE FROM occurrences WHERE unit=?1", [u])?;
         conn.execute("DELETE FROM units WHERE id = ?1", [u])?;
     }
 
@@ -381,7 +391,7 @@ fn header_now_exists(problem: &str, file: &str, args: &str) -> bool {
     false
 }
 
-fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
+fn prepare_reindex(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
     let mut unplace: HashSet<i64> = HashSet::new();
     {
         let mut owned = conn.prepare("SELECT id FROM files WHERE owner = ?1")?;
@@ -398,9 +408,10 @@ fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
             }
         }
     }
+    conn.execute("DELETE FROM replacing", [])?;
     for u in units {
-        db::touch(conn, *u)?;
-        conn.execute("DELETE FROM occurrences WHERE unit = ?1", [u])?;
+        db::touch_assignments(conn, *u)?;
+        conn.execute("INSERT INTO replacing VALUES (?1)", [u])?;
         conn.execute("DELETE FROM assigns WHERE unit = ?1", [u])?;
         conn.execute("UPDATE files SET owner = NULL WHERE owner = ?1", [u])?;
         conn.execute("DELETE FROM unit_deps WHERE unit = ?1", [u])?;
@@ -411,11 +422,13 @@ fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
              WHERE file = ?1
                AND NOT EXISTS (
                    SELECT 1 FROM occurrences o
-                   WHERE o.symbol = symbols.id AND (o.file = ?1 OR EXISTS (
+                   WHERE o.symbol = symbols.id AND o.unit NOT IN replacing
+                     AND (o.file = ?1 OR EXISTS (
                        SELECT 1 FROM unit_deps d WHERE d.unit = o.unit AND d.file = ?1)))
                AND NOT EXISTS (
                    SELECT 1 FROM symbols m JOIN occurrences o ON o.symbol = m.id
-                   WHERE m.parent = symbols.id AND (o.file = ?1 OR EXISTS (
+                   WHERE m.parent = symbols.id AND o.unit NOT IN replacing
+                     AND (o.file = ?1 OR EXISTS (
                        SELECT 1 FROM unit_deps d WHERE d.unit = o.unit AND d.file = ?1)))",
             params![f, (!flag::DEFINED) as i64],
         )?;
@@ -531,7 +544,7 @@ fn adopt_orphans(conn: &Connection, root: &Path) -> rusqlite::Result<Vec<Job>> {
 }
 
 fn requeue(conn: &Connection, picked: HashSet<i64>) -> rusqlite::Result<Vec<Job>> {
-    wipe(conn, &picked)?;
+    prepare_reindex(conn, &picked)?;
 
     let mut jobs = Vec::new();
     let mut st = conn.prepare("SELECT id, file, args FROM units WHERE id = ?1")?;

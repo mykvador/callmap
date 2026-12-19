@@ -207,3 +207,102 @@ fn separates_programs_and_rejoins_unique_definitions() {
     assert_eq!(count(linked), 1);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn same_basename_does_not_merge_private_types_or_global_definitions() {
+    let root = copy_fixture("devices", "separate-types");
+    for dir in ["alpha", "beta"] {
+        std::fs::create_dir(root.join(dir)).unwrap();
+        let code = format!(
+            r#"
+typedef struct status {{ int code; }} Status;
+enum outcome {{ OK, FAIL }};
+#define GET(s) ((s)->code)
+int counter=0;
+int read_{dir}(Status *s) {{ return GET(s) + counter + OK; }}
+"#
+        );
+        std::fs::write(root.join(dir).join("lib.c"), code).unwrap();
+    }
+    std::fs::write(
+        root.join("shared.c"),
+        "extern int counter; int current(void) {return counter;}",
+    )
+    .unwrap();
+    index(&root);
+    let count = |sql: &str| -> i64 {
+        Connection::open(root.join(".callmap/index.db"))
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    };
+    for name in [
+        "status", "Status", "code", "OK", "FAIL", "outcome", "GET", "counter",
+    ] {
+        assert_eq!(
+            count(&format!(
+                "SELECT count(*) FROM symbols WHERE name='{name}' AND flags & 2!=0"
+            )),
+            2,
+            "{name}"
+        );
+    }
+    assert_eq!(
+        count(
+            "SELECT count(*) FROM symbols f JOIN symbols t ON f.parent=t.id
+        WHERE f.name='code' AND t.name='status' AND f.file=t.file"
+        ),
+        2
+    );
+    assert_eq!(count("SELECT count(*) FROM edges e JOIN symbols src ON e.src=src.id JOIN symbols dst ON e.dst=dst.id
+        WHERE src.name IN ('read_alpha','read_beta') AND dst.name IN ('code','counter','GET','OK') AND src.file!=dst.file"),0);
+    let linked="SELECT count(*) FROM edges e JOIN symbols src ON e.src=src.id JOIN symbols dst ON e.dst=dst.id
+        WHERE src.name='current' AND dst.name='counter' AND dst.flags & 2!=0";
+    assert_eq!(count(linked), 0);
+    std::fs::remove_file(root.join("alpha/lib.c")).unwrap();
+    index(&root);
+    assert_eq!(count(linked), 1);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn writes_to_arrays_pointers_and_unevaluated_expressions() {
+    let root = copy_fixture("devices", "subscript");
+    std::fs::write(
+        root.join("state.c"),
+        r#"
+struct state { int *ptr, vals[4], count; };
+int other(void);
+int change(struct state *s, int i) {
+    s->ptr[i]=1;
+    s->vals[i]=1;
+    ++s->ptr[i];
+    ++s->vals[i];
+    *s->ptr=1;
+    int size=sizeof(s->count++) + sizeof(other());
+    return size + sizeof(int[i++]);
+}
+"#,
+    )
+    .unwrap();
+    index(&root);
+    let db = Connection::open(root.join(".callmap/index.db")).unwrap();
+    let refs = |name: &str| -> Vec<(i64, u16)> {
+        db.prepare(
+            "SELECT o.line,o.role FROM occurrences o JOIN symbols t ON t.id=o.container
+            JOIN symbols s ON s.id=o.symbol WHERE t.name='change' AND s.name=?1 ORDER BY o.line",
+        )
+        .unwrap()
+        .query_map([name], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+    };
+    assert_eq!(refs("ptr"), [(5, 8), (7, 8), (9, 8)]);
+    assert_eq!(refs("vals"), [(6, 16), (8, 24)]);
+    assert!(refs("count").is_empty());
+    assert!(refs("other").is_empty());
+    assert_eq!(refs("i").last(), Some(&(11, 24)));
+    drop(db);
+    let _ = std::fs::remove_dir_all(root);
+}

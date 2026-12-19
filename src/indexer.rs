@@ -59,7 +59,7 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     let (mut jobs, wiped) = plan(&conn, &units).map_err(sql)?;
     let full = jobs.len() == units.len();
     let mut reindexed = 0;
-    let mut ambiguous: HashSet<String> = serde_json::from_str(
+    let mut ambiguous: HashSet<(u8, String)> = serde_json::from_str(
         &conn
             .query_row(
                 "SELECT coalesce((SELECT value FROM meta WHERE key='ambiguous'), '[]')",
@@ -347,7 +347,7 @@ fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
 /// ambiguous. A third unit's prototype stays unresolved until unique again.
 fn reconcile_definitions(
     conn: &Connection,
-    old: &mut HashSet<String>,
+    old: &mut HashSet<(u8, String)>,
     full: bool,
 ) -> rusqlite::Result<Vec<Job>> {
     // Recheck only affected names on incremental runs, including names
@@ -355,17 +355,17 @@ fn reconcile_definitions(
     let mut current = if full { HashSet::new() } else { old.clone() };
     if !full {
         let mut st = conn.prepare(
-            "SELECT DISTINCT s.name FROM touched t CROSS JOIN symbols s
-            WHERE t.symbol=s.id AND s.kind=1 AND s.flags & 1=0",
+            "SELECT DISTINCT s.kind,s.name FROM touched t CROSS JOIN symbols s
+            WHERE t.symbol=s.id AND s.kind IN (1,8) AND s.flags & 1=0",
         )?;
         let mut check = conn.prepare(
             "SELECT min(o.file)!=max(o.file) FROM symbols s CROSS JOIN occurrences o
-            WHERE s.name=?1 AND s.kind=1 AND s.flags & 1=0 AND o.symbol=s.id AND o.role & 1 != 0",
+            WHERE s.name=?1 AND s.kind=?2 AND s.flags & 1=0 AND o.symbol=s.id AND o.role & 1 != 0",
         )?;
-        for name in st.query_map([], |r| r.get::<_, String>(0))? {
+        for name in st.query_map([], |r| Ok((r.get::<_, u8>(0)?, r.get::<_, String>(1)?)))? {
             let name = name?;
             if check
-                .query_row([&name], |r| r.get::<_, Option<bool>>(0))?
+                .query_row(params![&name.1, name.0], |r| r.get::<_, Option<bool>>(0))?
                 .unwrap_or(false)
             {
                 current.insert(name);
@@ -375,12 +375,12 @@ fn reconcile_definitions(
         }
     } else {
         let mut st = conn.prepare(
-        "SELECT s.name FROM occurrences o INDEXED BY definitions JOIN symbols s ON s.id=o.symbol
-         WHERE o.role & 1 != 0 AND s.kind=1 AND s.flags & 1 = 0
-         GROUP BY s.name HAVING min(o.file) != max(o.file)",
+        "SELECT s.kind,s.name FROM occurrences o INDEXED BY definitions JOIN symbols s ON s.id=o.symbol
+         WHERE o.role & 1 != 0 AND s.kind IN (1,8) AND s.flags & 1 = 0
+         GROUP BY s.kind, s.name HAVING min(o.file) != max(o.file)",
     )?;
         current = st
-            .query_map([], |r| r.get(0))?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
     }
     if *old == current {
@@ -389,10 +389,10 @@ fn reconcile_definitions(
     let mut ids = HashSet::new();
     let mut st = conn.prepare(
         "SELECT o.unit FROM symbols s JOIN occurrences o ON o.symbol=s.id
-        WHERE s.name=?1 AND s.kind=1 AND s.flags & 1=0 AND o.role & 1 != 0",
+        WHERE s.name=?1 AND s.kind=?2 AND s.flags & 1=0 AND o.role & 1 != 0",
     )?;
     for name in old.symmetric_difference(&current) {
-        for id in st.query_map([name], |r| r.get::<_, i64>(0))? {
+        for id in st.query_map(params![&name.1, name.0], |r| r.get::<_, i64>(0))? {
             ids.insert(id?);
         }
     }

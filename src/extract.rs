@@ -76,7 +76,7 @@ pub struct TuFacts {
 /// A unit that sorts earlier takes a header over even after another one
 /// walked it; the writer then drops the loser's facts for it.
 pub struct Claims {
-    pub ambiguous: HashSet<String>,
+    pub ambiguous: HashSet<(u8, String)>,
     owners: Mutex<HashMap<String, u32>>,
     /// Position of each unit in path order.
     rank: HashMap<u32, u32>,
@@ -388,14 +388,17 @@ impl Extractor<'_> {
         if usr.is_empty() {
             return NONE;
         }
-        // Clang's internal USRs contain only the basename. Two drivers
-        // named init.c in different directories must not share callbacks.
-        // Keep external declarations shared unless the definition is
-        // visible here and more than one implementation exists.
+        // internal USRs can contain just a basename, e.g. two drivers' init.c
         let anchor = match kind {
             Kind::Function | Kind::Global if c.is_static() => Some(c),
-            Kind::Function if self.claims.ambiguous.contains(&name) => c.definition(),
-            Kind::Local | Kind::Field => Some(c),
+            Kind::Function | Kind::Global
+                if !self.claims.ambiguous.is_empty()
+                    && self.claims.ambiguous.contains(&(kind as u8, name.clone())) =>
+            {
+                c.definition()
+            }
+            Kind::Struct | Kind::Union | Kind::Enum => c.definition().or(Some(c)),
+            Kind::Local | Kind::Field | Kind::Enumerator | Kind::Typedef | Kind::Macro => Some(c),
             _ => None,
         };
         if let Some(loc) = anchor.and_then(Cursor::location) {
@@ -623,8 +626,32 @@ impl Extractor<'_> {
                 }
             }
             CXCursor_ArraySubscriptExpr => {
-                for (i, k) in c.children().into_iter().enumerate() {
-                    self.walk(k, if i == 0 { ctx } else { ctx.read() });
+                for k in c.children() {
+                    let ty = strip(k).map(Cursor::type_kind);
+                    let base = matches!(
+                        ty,
+                        Some(CXType_ConstantArray | CXType_IncompleteArray | CXType_VariableArray)
+                    );
+                    // buf[i] writes the array, but ptr[i] only reads the pointer
+                    let forward =
+                        base || (ty == Some(CXType_Pointer) && ctx.role & role::CALL != 0);
+                    self.walk(k, if forward { ctx } else { ctx.read() });
+                }
+            }
+            CXCursor_UnaryExpr => {
+                let kids = c.children();
+                for (i, k) in kids.iter().enumerate() {
+                    if kids[..i].iter().any(|old| old.same(*k)) {
+                        continue;
+                    }
+                    // libclang emits a VLA bound twice in sizeof(int[n++])
+                    if k.type_kind() == CXType_VariableArray
+                        || kids[i + 1..].iter().any(|other| other.same(*k))
+                    {
+                        self.walk(*k, ctx.read());
+                    } else {
+                        self.unevaluated(*k, ctx);
+                    }
                 }
             }
             CXCursor_InitListExpr => self.init_list(c, ctx),
@@ -633,6 +660,24 @@ impl Extractor<'_> {
             | CXCursor_UnexposedExpr
             | CXCursor_CompoundLiteralExpr => self.children(c, ctx),
             _ => self.children(c, ctx.read()),
+        }
+    }
+
+    fn unevaluated(&mut self, c: Cursor, ctx: Ctx) {
+        match c.kind() {
+            CXCursor_TypeRef => return self.walk(c, ctx.read()),
+            CXCursor_DeclRefExpr | CXCursor_MemberRefExpr | CXCursor_MemberRef => {
+                if let (Some(r), Some(loc)) = (c.referenced(), c.location()) {
+                    let id = self.symbol(r);
+                    if id != NONE {
+                        self.occur(loc, &r.spelling(), id, 0, NONE);
+                    }
+                }
+            }
+            _ => {}
+        }
+        for k in c.children() {
+            self.unevaluated(k, ctx);
         }
     }
 

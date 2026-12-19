@@ -1,0 +1,109 @@
+name: windows build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-2022
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $llvm = "C:\Program Files\LLVM"
+          $version = (Get-ChildItem "$llvm\lib\clang" | Sort-Object Name | Select-Object -Last 1).Name
+          $out = "dist\callmap"
+          New-Item -ItemType Directory -Force "$out\bin", "$out\lib\clang\$version" | Out-Null
+          Copy-Item target\release\callmap.exe "$out\bin"
+          Copy-Item "$llvm\bin\libclang.dll" "$out\bin"
+          # libclang finds stddef.h and friends in ..\lib\clang\<version> next to itself.
+          Copy-Item "$llvm\lib\clang\$version\include" "$out\lib\clang\$version" -Recurse
+          Copy-Item LICENSE, README.md $out
+          $tag = (& "$llvm\bin\clang.exe" --version | Select-String -Pattern '\d+\.\d+\.\d+').Matches[0].Value
+          Invoke-WebRequest "https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-$tag/llvm/LICENSE.TXT" -OutFile "$out\LICENSE-LLVM.txt"
+
+          $dumpbin = Get-ChildItem "C:\Program Files\Microsoft Visual Studio" -Recurse -Filter dumpbin.exe |
+            Where-Object FullName -like '*Hostx64\x64*' | Select-Object -First 1
+          foreach ($f in "callmap.exe", "libclang.dll") {
+            Write-Host "== $f"
+            & $dumpbin.FullName /dependents "$out\bin\$f" | Select-String '\.dll' | ForEach-Object { $_.Line.Trim() }
+          }
+          # Anything from the Visual C++ runtime goes in too, so a machine
+          # without the redistributable can still start it.
+          $deps = & $dumpbin.FullName /dependents "$out\bin\libclang.dll" "$out\bin\callmap.exe" |
+            Select-String '(?i)^\s+((vcruntime|msvcp|concrt)[\w_]*\.dll)' |
+            ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
+          foreach ($d in $deps) { Copy-Item "C:\Windows\System32\$d" "$out\bin" }
+          Get-ChildItem -Recurse $out | Measure-Object -Sum Length | ForEach-Object { "unpacked: {0:N0} bytes" -f $_.Sum }
+          Compress-Archive -Path $out -DestinationPath callmap-windows-x64.zip
+          "zip: {0:N0} bytes" -f (Get-Item callmap-windows-x64.zip).Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: callmap-windows-x64
+          path: callmap-windows-x64.zip
+
+  try:
+    needs: build
+    runs-on: windows-2022
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: callmap-windows-x64
+
+      - name: Hide the LLVM that comes with the runner
+        shell: pwsh
+        run: |
+          Rename-Item "C:\Program Files\LLVM" "LLVM-hidden"
+          if (Get-Command clang -ErrorAction SilentlyContinue) { throw "clang is still on PATH" }
+
+      - name: Index xv6 and serve it
+        shell: pwsh
+        run: |
+          Remove-Item Env:LIBCLANG_PATH -ErrorAction SilentlyContinue
+          Set-Location $env:USERPROFILE
+          Expand-Archive "$env:GITHUB_WORKSPACE\callmap-windows-x64.zip" -DestinationPath .
+          git clone --depth 1 https://github.com/mit-pdos/xv6-riscv
+          .\callmap\bin\callmap.exe index xv6-riscv
+          if ($LASTEXITCODE -ne 0) { throw "index failed" }
+
+          $server = Start-Process .\callmap\bin\callmap.exe -ArgumentList "open", "xv6-riscv", "--no-browser" -PassThru
+          Start-Sleep 5
+          $page = Invoke-WebRequest http://127.0.0.1:7461/ -UseBasicParsing
+          if ($page.Content -notmatch 'js/main.js') { throw "no page" }
+          $overview = Invoke-RestMethod http://127.0.0.1:7461/api/overview
+          "symbols: $($overview.counts | ConvertTo-Json -Compress)"
+          $hits = Invoke-RestMethod "http://127.0.0.1:7461/api/search?q=scheduler"
+          $sched = $hits | Where-Object name -eq 'scheduler' | Select-Object -First 1
+          if (-not $sched) { throw "scheduler not found" }
+          $map = Invoke-RestMethod "http://127.0.0.1:7461/api/symbol?id=$($sched.id)"
+          $callees = ($map.outgoing | Where-Object key -eq 'callees').items.sym.name
+          "scheduler calls: $($callees -join ', ')"
+          if ($callees -notcontains 'swtch') { throw "scheduler does not reach swtch" }
+          Stop-Process $server
+
+  release:
+    needs: try
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: callmap-windows-x64
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release delete preview --yes --cleanup-tag || true
+          gh release create preview callmap-windows-x64.zip --prerelease --target "$GITHUB_SHA" \
+            --title "Preview build" \
+            --notes "Windows build of $GITHUB_SHA. Unzip anywhere and run callmap\\bin\\callmap.exe; nothing else to install."

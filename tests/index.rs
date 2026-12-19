@@ -617,3 +617,72 @@ fn resolves_relative_build_directories_and_skips_empty_commands() {
     assert!(edges(&root).contains(&("entry".into(), CALL, "chosen".into())));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn deleted_symbols_do_not_redirect_saved_paths() {
+    let root = copy_fixture("devices", "saved-ids");
+    index(&root);
+    let file = root.join("recent.c");
+    let change = |text: &str| {
+        std::fs::write(&file, text).unwrap();
+        index(&root);
+    };
+    let last = || {
+        Connection::open(root.join(".callmap/index.db"))
+            .unwrap()
+            .query_row(
+                "SELECT id, name FROM symbols ORDER BY id DESC LIMIT 1",
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)),
+            )
+            .unwrap()
+    };
+    change("void original(void) {}\n");
+    let (id, name) = last();
+    assert_eq!(name, "original");
+    change("\n");
+    change("void unrelated(void) {}\n");
+    let (new_id, name) = last();
+    assert_eq!(name, "unrelated");
+    assert_ne!(id, new_id);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn upgrading_keeps_bookmarks_and_refuses_to_overwrite_a_newer_index() {
+    let root = copy_fixture("devices", "upgrade");
+    index(&root);
+    let db = root.join(".callmap/index.db");
+    let identity = || {
+        Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT value,id FROM meta,symbols WHERE key='generation' AND name='main'",
+                [],
+                |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)),
+            )
+            .unwrap()
+    };
+    let old = identity();
+    let calls = edges(&root);
+    let version = |n: i64| {
+        Connection::open(&db)
+            .unwrap()
+            .pragma_update(None, "user_version", n)
+            .unwrap()
+    };
+    version(11);
+    index(&root);
+    assert_eq!(old, identity());
+    assert_eq!(calls, edges(&root));
+    version(999);
+    let result = Command::new(env!("CARGO_BIN_EXE_callmap"))
+        .arg("index")
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert_eq!(old, identity());
+    assert_eq!(calls, edges(&root));
+    let _ = std::fs::remove_dir_all(root);
+}

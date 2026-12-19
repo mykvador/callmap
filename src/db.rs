@@ -12,7 +12,7 @@ use occurrences::{Occurrences, Site};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 11;
+const SCHEMA_VERSION: i64 = 12;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS unit_deps (
     PRIMARY KEY (unit, file)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS symbols (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     usr TEXT NOT NULL UNIQUE,
     name TEXT NOT NULL,
     kind INTEGER NOT NULL,
@@ -102,8 +102,8 @@ CREATE TABLE IF NOT EXISTS edges (
 CREATE INDEX IF NOT EXISTS edges_dst ON edges (dst, kind);
 ";
 
-pub fn open_rw(path: &Path) -> Result<Connection> {
-    let conn = Connection::open(path)?;
+pub fn open_rw(path: &Path) -> std::result::Result<Connection, Box<dyn std::error::Error>> {
+    let mut conn = Connection::open(path)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = OFF;
@@ -111,16 +111,35 @@ pub fn open_rw(path: &Path) -> Result<Connection> {
          PRAGMA cache_size = -262144;
          PRAGMA temp_store = MEMORY;",
     )?;
-    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version != SCHEMA_VERSION {
-        conn.execute_batch(
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let version: i64 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if version > SCHEMA_VERSION {
+        return Err("the index was created by a newer version of callmap".into());
+    }
+    if version == 11 {
+        tx.execute_batch(
+            "DROP INDEX symbols_parent;
+             DROP INDEX symbols_file;
+             DROP INDEX symbols_name;
+             ALTER TABLE symbols RENAME TO old_symbols;",
+        )?;
+        tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(
+            "INSERT INTO symbols SELECT * FROM old_symbols;
+             DROP TABLE old_symbols;",
+        )?;
+    } else if version != SCHEMA_VERSION {
+        tx.execute_batch(
             "DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS units;
              DROP TABLE IF EXISTS unit_deps; DROP TABLE IF EXISTS symbols;
              DROP TABLE IF EXISTS occurrences; DROP TABLE IF EXISTS assigns; DROP TABLE IF EXISTS edges;",
         )?;
-        conn.execute_batch(SCHEMA)?;
-        conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.execute_batch(SCHEMA)?;
     }
+    if version != SCHEMA_VERSION {
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    }
+    tx.commit()?;
     Ok(conn)
 }
 

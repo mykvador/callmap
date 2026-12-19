@@ -1,0 +1,74 @@
+import argparse
+import json
+import statistics
+import subprocess
+import time
+from pathlib import Path
+
+
+def run(binary, root, *args):
+    start = time.monotonic()
+    result = subprocess.check_output([binary, *args, root, "--json"])
+    elapsed = time.monotonic() - start
+    data = json.loads(result)
+    data["wall_seconds"] = round(elapsed, 4)
+    return data
+
+
+def benchmark(binary, root):
+    entries = json.loads((root / "compile_commands.json").read_text())
+    sources = {(Path(e["directory"]) / e["file"]).resolve() for e in entries if e["file"].endswith(".c")}
+    if (root / ".callmap").exists():
+        raise ValueError("Run this benchmark on a fresh disposable kernel build")
+    sample = (root / "kernel/fork.c").resolve()
+    if sample not in sources:
+        raise ValueError("kernel/fork.c missing from compilation database")
+
+    def index():
+        return run(binary, root, "index")
+
+    first = index()
+    print("Initial index", first, flush=True)
+    doctor = run(binary, root, "doctor", "--limit", "8")
+    print("Diagnostics", json.dumps(doctor, indent=2), flush=True)
+    assert first["units"] == len(sources) and first["units"] > 354
+    assert not first["failed"]
+    warm = index()
+    print("No changes", warm, flush=True)
+    assert warm["parsed"] == 0
+    edits = []
+    original = sample.read_bytes()
+    try:
+        for i in range(3):
+            sample.write_bytes(original + b"\n" * (1 + i))
+            edit = index()
+            print("One edit", edit, flush=True)
+            assert edit["parsed"] == 1
+            edits.append(edit["wall_seconds"])
+    finally:
+        sample.write_bytes(original)
+    restored = index()
+    for key in ["symbols", "references", "edges", "broken"]:
+        assert first[key] == restored[key], (key, first[key], restored[key])
+    route = run(binary, root, "path", "vfs_write", "new_sync_write")
+    assert len(route["routes"][0]) == 2
+    print("Route", [hop["sym"]["name"] for hop in route["routes"][0]])
+    print("Median edit including process startup", statistics.median(edits), "s")
+    return {
+        "c_units": len(sources),
+        "first": first,
+        "warm": warm,
+        "edit_seconds": edits,
+        "route_seconds": route["wall_seconds"],
+        "diagnostics": doctor,
+    }
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Measure a disposable Linux kernel build")
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("root", type=Path)
+    parser.add_argument("output", type=Path)
+    args = parser.parse_args()
+    summary = benchmark(args.binary.resolve(), args.root.resolve())
+    args.output.write_text(json.dumps(summary, indent=2) + "\n")

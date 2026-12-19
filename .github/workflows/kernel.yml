@@ -1,0 +1,54 @@
+name: Linux kernel check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['codex/callmap-navigation']
+    paths:
+      - '.github/workflows/kernel.yml'
+      - 'scripts/kernel.py'
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 16
+    env:
+      LIBCLANG_PATH: /usr/lib/llvm-18/lib
+      LLVM: -18
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq clang-18 lld-18 llvm-18 libclang-18-dev flex bison libelf-dev libssl-dev bc
+      - name: Build callmap
+        run: cargo build --locked --release
+      - name: Build Linux 6.12 for x86-64
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fLSs --retry 3 --max-time 120 https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.tar.xz -o linux.tar.xz
+          echo "b1a2562be56e42afb3f8489d4c2a7ac472ac23098f1ef1c1e40da601f54625eb  linux.tar.xz" | sha256sum -c -
+          tar xf linux.tar.xz
+          cd linux-6.12
+          make -s tinyconfig
+          scripts/config -e 64BIT -e PRINTK -e BLOCK -e BLK_DEV -e BLK_DEV_RAM -e PROC_FS -e SYSFS -e NET
+          make -s olddefconfig
+          make -s -j"$(nproc)" vmlinux
+          make -s compile_commands.json
+      - name: Check coverage, edit time and call paths
+        run: python3 scripts/kernel.py target/release/callmap "$RUNNER_TEMP/linux-6.12" kernel-report.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-6.12-report
+          path: |
+            kernel-report.json
+            ${{ runner.temp }}/linux-6.12/.config
+          include-hidden-files: true

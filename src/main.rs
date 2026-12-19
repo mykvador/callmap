@@ -27,7 +27,12 @@ struct Cli {
 #[derive(Subcommand)]
 enum Command {
     #[command(about = "Build or refresh the index for a project")]
-    Index(IndexArgs),
+    Index {
+        #[command(flatten)]
+        args: IndexArgs,
+        #[arg(long, help = "Emit indexing statistics as JSON")]
+        json: bool,
+    },
     #[command(about = "Refresh the index, then serve the map and open it in a browser")]
     Open(OpenArgs),
     #[command(flatten)]
@@ -75,7 +80,7 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Index(args) => index(&args).map(|_| ()),
+        Command::Index { args, json } => index(&args, json).map(|_| ()),
         Command::Open(args) => open(args),
         Command::Read(request) => request.run(),
     };
@@ -88,7 +93,7 @@ fn main() -> ExitCode {
     }
 }
 
-fn index(args: &IndexArgs) -> Result<bool, String> {
+fn index(args: &IndexArgs, json: bool) -> Result<bool, String> {
     let root =
         compdb::canonical(&args.root).map_err(|e| format!("{}: {e}", args.root.display()))?;
     let compdb = args.compdb.clone().or_else(|| compdb::find(&root));
@@ -115,6 +120,16 @@ fn index(args: &IndexArgs) -> Result<bool, String> {
         verbose: args.verbose,
     };
     let s = indexer::run(units, &opts)?;
+    if json {
+        let report = serde_json::json!({
+            "units":s.units, "parsed":s.reindexed, "symbols":s.symbols,
+            "references":s.occurrences, "edges":s.edges,
+            "changed":s.changed, "seconds":s.elapsed.as_secs_f64(),
+            "failed":s.failed,"broken":s.with_errors
+        });
+        println!("{report}");
+        return Ok(s.changed);
+    }
 
     eprintln!(
         "{} units ({} parsed) in {:.1}s: {} symbols, {} references, {} edges",
@@ -138,7 +153,7 @@ fn index(args: &IndexArgs) -> Result<bool, String> {
 }
 
 fn open(args: OpenArgs) -> Result<(), String> {
-    index(&args.index)?;
+    index(&args.index, false)?;
     let root = compdb::canonical(&args.index.root)
         .map_err(|e| format!("{}: {e}", args.index.root.display()))?;
     let db = root.join(".callmap/index.db");

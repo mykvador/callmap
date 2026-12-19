@@ -97,6 +97,7 @@ export type Overview = {
   entry: Ranked[];
   called: Ranked[];
   types: Ranked[];
+  examples: Hop[][];
 };
 
 export type Caller = {

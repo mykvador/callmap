@@ -310,7 +310,14 @@ async function showOverview() {
   try {
     const o = await api.overview();
     if (epoch !== state.epoch) return;
-    ui.map.replaceChildren(overview(o, go));
+    ui.map.replaceChildren(overview(o, go, (hop, focus) => {
+      if (epoch !== state.epoch || !hop.file) return;
+      openFile(hop.file, hop.line ?? 0, focus)
+        .then(() => {
+          if (epoch === state.epoch) showSource("code");
+        })
+        .catch(failed);
+    }));
     ui.map.scrollTop = 0;
   } catch (e) {
     failed(e);

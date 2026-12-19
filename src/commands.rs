@@ -7,9 +7,9 @@ use serde::Serialize;
 
 use crate::model::Kind;
 use crate::query::{Access, Query};
+use crate::{compdb, db, search::Names};
 
 mod output;
-use crate::{compdb, db, search::Names};
 
 #[derive(Args)]
 pub struct Input {

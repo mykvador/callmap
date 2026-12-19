@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::db;
-use crate::model::{EdgeKind, Kind, flag, role};
+use crate::model::{Kind, role};
 use crate::query::{Access, Query, relative};
 use crate::search::Names;
 use clap::ValueEnum;
@@ -271,7 +271,10 @@ fn api(
             .map_err(|e| e.to_string())
             .and_then(|v| to_json(&v))
             .map(Some),
-        "overview" => overview(app, conn).map(Some).map_err(|e| e.to_string()),
+        "overview" => query
+            .overview()
+            .map_err(|e| e.to_string())
+            .and_then(|data| to_json(&data).map(Some)),
         _ => Ok(None),
     }
 }
@@ -410,65 +413,6 @@ fn tree(app: &App, conn: &Connection) -> rusqlite::Result<Value> {
         out.push(json!([file, symbol, relative(&app.root, &path)]));
     }
     Ok(Value::Array(out))
-}
-
-fn overview(app: &App, conn: &Connection) -> rusqlite::Result<Value> {
-    let mut counts = serde_json::Map::new();
-    let mut st = conn
-        .prepare("SELECT kind, count(*) FROM symbols WHERE kind NOT IN (?1, ?2) GROUP BY kind")?;
-    for r in st.query_map([Kind::Param as u8, Kind::Local as u8], |r| {
-        Ok((r.get::<_, u8>(0)?, r.get::<_, i64>(1)?))
-    })? {
-        let (k, n) = r?;
-        counts.insert(
-            serde_json::to_value(Kind::from_u8(k))
-                .unwrap()
-                .as_str()
-                .unwrap()
-                .to_owned(),
-            n.into(),
-        );
-    }
-    let units: i64 = conn.query_row("SELECT count(*) FROM units", [], |r| r.get(0))?;
-    let broken: i64 = conn.query_row("SELECT count(*) FROM units WHERE errors > 0", [], |r| {
-        r.get(0)
-    })?;
-
-    let pick = |sql: &str| -> rusqlite::Result<Vec<Value>> {
-        let mut st = conn.prepare(sql)?;
-        let rows = st.query_map([], |r| {
-            let path = if r.as_ref().column_count()>4 {Some(relative(&app.root,&r.get::<_,String>(4)?))}else{None};
-            Ok(json!({ "path":path, "id": r.get::<_, i64>(0)?, "name": r.get::<_, String>(1)?, "kind": Kind::from_u8(r.get(2)?), "n": r.get::<_, i64>(3)? }))
-        })?;
-        rows.collect()
-    };
-    let (function, field, external) = (Kind::Function as u8, Kind::Field as u8, flag::EXTERNAL);
-    let (call, used) = (EdgeKind::Call as u8, EdgeKind::Use as u8);
-    let entry = pick(&format!(
-        "SELECT s.id, s.name, s.kind, 0, f.path FROM symbols s JOIN files f ON f.id=s.file
-         WHERE s.kind = {function} AND s.name = 'main' AND s.flags & 2 != 0 ORDER BY f.path LIMIT 100"
-    ))?;
-    let called = pick(&format!(
-        "SELECT s.id, s.name, s.kind, count(*) AS c FROM edges e JOIN symbols s ON s.id = e.dst
-         WHERE e.kind = {call} AND s.flags & {external} = 0
-         GROUP BY e.dst ORDER BY c DESC LIMIT 15"
-    ))?;
-    let types = pick(&format!(
-        "SELECT p.id, p.name, p.kind, count(DISTINCT e.src) AS c FROM edges e
-         JOIN symbols f ON f.id = e.dst JOIN symbols p ON p.id = f.parent
-         WHERE e.kind = {used} AND f.kind = {field} AND p.name != '' AND p.flags & {external} = 0
-         GROUP BY p.id ORDER BY c DESC LIMIT 15"
-    ))?;
-    Ok(json!({
-        "root": app.root.display().to_string(),
-        "name": app.root.file_name().map(|n| n.to_string_lossy().into_owned()),
-        "counts": counts,
-        "units": units,
-        "broken": broken,
-        "entry": entry,
-        "called": called,
-        "types": types,
-    }))
 }
 
 fn to_json<T: Serialize>(v: &T) -> Result<Value, String> {

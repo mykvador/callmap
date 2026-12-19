@@ -5,6 +5,7 @@ use std::path::Path;
 
 mod calls;
 mod diagnostics;
+mod overview;
 mod selector;
 
 pub use calls::{Access, Hop, Impact, Routes};

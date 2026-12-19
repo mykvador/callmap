@@ -1256,16 +1256,6 @@ button:disabled {cursor:default}
 .counts div {border-left:2px solid var(--rule-2);padding-left:12px}
 .counts dd {font:500 21px/29px var(--mono);letter-spacing:-.04em}
 .counts dt {color:var(--ink-2)}
-.route-banner {display:flex;align-items:center;justify-content:space-between;gap:12px;margin:26px 0;
-  padding:18px 22px;width:100%;text-align:left;border-radius:12px;color:white;
-  background:linear-gradient(110deg,#123c46,#11575c 55%,#14776b);overflow:hidden}
-.route-banner b {font-size:18px;font-weight:600}
-.route-banner small {display:block;font-size:13px;color:#d3f7f3;margin-top:5px}
-.mini-route {display:flex;align-items:center;font-family:var(--mono);margin-right:8px}
-.mini-route b {display:grid;place-content:center;border:1px solid #89e4d1;background:#143f49;border-radius:50%;width:33px;height:33px;font-size:14px}
-.mini-route i {position:relative;width:clamp(32px,4vw,75px);height:2px;background:#8fead8}
-.mini-route i:first-of-type::after {content:"";position:absolute;top:-4px;right:-5px;background:#bffff1;border-radius:50%;width:10px;height:10px;z-index:1;box-shadow:0 0 0 6px #aaffee20}
-.mini-route i:last-of-type::after {content:"";position:absolute;right:3px;top:-3px;width:6px;height:6px;transform:rotate(-45deg);border:solid #8fead8;border-width:0 2px 2px 0}
 .warn {border-left:3px solid var(--k-type);padding:6px 12px;background:var(--panel)}
 .lists {grid-template-columns:repeat(auto-fit,minmax(min(215px,100%),1fr));gap:18px}
 .lists .group {min-width:0}
@@ -1309,7 +1299,7 @@ button:disabled {cursor:default}
 .explore {font-size:13px;padding:0 10px;color:var(--accent)}
 @media(max-width:699px) {
   .brand {margin-right:auto}
-  .brand span,.mini-route {display:none}
+  .brand span {display:none}
   .primary {padding-inline:10px}
   .counts {grid-template-columns:repeat(3,1fr)}
   .endpoints {display:grid;grid-template-columns:minmax(0,1fr);gap:2px;position:relative}
@@ -1321,8 +1311,7 @@ button:disabled {cursor:default}
   .graph .center {grid-row:1}
 }
 @media(prefers-reduced-motion:no-preference) {
-  :root:not(.still) :is(.node,.primary,.mini-route,.hop,.route-banner) {transition:background-color .16s,border-color .16s,box-shadow .16s,transform .2s}
-  :root:not(.still) .route-banner:hover .mini-route {transform:translateX(7px)}
+  :root:not(.still) :is(.node,.primary,.hop) {transition:background-color .16s,border-color .16s,box-shadow .16s,transform .2s}
   :root:not(.still) :is(.journey li,.overview,.finder,#menu,.results,.sites) {animation:appear .23s ease-out var(--delay,0s) backwards}
   :root:not(.still) .wires path.indirect:not(.hit) {animation:flow 1.6s linear 2}
   @keyframes appear {from {opacity:0;transform:translateY(5px)}}

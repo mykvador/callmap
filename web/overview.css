@@ -1,0 +1,179 @@
+.overview {
+  container-type: inline-size;
+}
+
+.overview h1 {
+  overflow-wrap: anywhere;
+}
+
+.examples {
+  margin: 26px 0 12px;
+  border: 1px solid var(--rule-2);
+  border-radius: 12px;
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.example-head,
+.example-tabs,
+.example-body,
+.open-example,
+.rank-more {
+  display: flex;
+  align-items: center;
+}
+
+.example-head {
+  padding: 10px 16px;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-bottom: 1px solid var(--rule);
+  font-size: 13px;
+}
+
+.example-tabs {
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.example-tabs button {
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: var(--ink-2);
+}
+
+.example-tabs button:hover {
+  background: var(--wash);
+  color: var(--ink);
+}
+
+.example-tabs button[aria-pressed="true"] {
+  color: var(--accent);
+  background: var(--tint);
+}
+
+.open-example,
+.rank-more {
+  gap: 6px;
+  color: var(--accent);
+  font-weight: 500;
+  text-decoration: none;
+}
+
+.open-example:hover,
+.rank-more:hover {
+  text-decoration: underline;
+}
+
+.example-body {
+  gap: 6px;
+  padding: 23px 18px;
+  background:
+    radial-gradient(color-mix(in srgb, var(--accent) 13%, transparent) 0.8px, transparent 1px) 0 0/15px 15px,
+    linear-gradient(110deg, color-mix(in srgb, var(--tint) 55%, var(--panel)), var(--paper));
+}
+
+.example-step {
+  flex: 1;
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  background: var(--panel);
+  border: 1px solid var(--rule-2);
+  padding: 12px;
+  border-radius: 8px;
+  text-align: left;
+  font: 500 13px/1.4 var(--mono);
+  color: var(--ink);
+}
+
+.example-step b {
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.example-step small {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.example-step[aria-current="true"],
+.example-step:hover:not(:disabled) {
+  color: var(--accent);
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--tint);
+}
+
+.example-link {
+  position: relative;
+  width: 9%;
+  min-width: 44px;
+  font-size: 11px;
+  color: var(--accent);
+}
+
+.example-link span {
+  position: absolute;
+  width: 100%;
+  text-align: center;
+  bottom: 7px;
+  white-space: nowrap;
+}
+
+.example-link i {
+  display: block;
+  border-top: 1.5px solid currentColor;
+}
+
+.example-link i::after {
+  position: absolute;
+  content: "";
+  right: 1px;
+  top: -3px;
+  width: 7px;
+  height: 7px;
+  border: solid currentColor;
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+}
+
+.example-link.write { color: var(--k-type) }
+.example-link.possible { color: var(--k-type); min-width: 52px }
+.example-link.possible i { border-top-style: dashed }
+
+.overview .node {
+  background: linear-gradient(to right, color-mix(in srgb, var(--k) 8%, var(--panel)) var(--ratio), var(--panel) var(--ratio));
+}
+
+.overview .node:hover { background: var(--tint) }
+.rank-more { margin-top: 8px; padding: 4px; font-size: 12px }
+.overview .start kbd { padding: 1px 5px; border: 1px solid var(--rule-2); border-radius: 4px }
+
+@container (min-width: 590px) {
+  .counts.five { grid-template-columns: repeat(5, minmax(0, 1fr)) }
+}
+
+@container (max-width: 590px) {
+  .example-head { padding: 8px 10px }
+  .example-body { flex-direction: column; padding: 14px; gap: 3px }
+  .example-step { width: 100%; grid-template-columns: minmax(0, 1fr) auto; align-items: center; padding: 10px }
+  .example-step small { max-width: 120px }
+  .example-link, .example-link.possible { height: 22px; width: 1px; min-width: 0 }
+  .example-link i { width: 20px; transform: translateY(10px) translateX(-9px) rotate(90deg) }
+  .example-link span { left: 12px; top: 2px; width: auto }
+  .overview .counts { grid-template-columns: repeat(3, 1fr) }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.still) .example-step {
+    animation: appear .24s ease-out backwards;
+    transition: border-color .15s, box-shadow .15s;
+  }
+  :root:not(.still) .example-step:nth-child(3) { animation-delay: 70ms }
+  :root:not(.still) .example-step:nth-child(5) { animation-delay: 140ms }
+}

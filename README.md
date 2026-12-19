@@ -46,12 +46,15 @@ You need Rust 1.85 or newer and libclang 17 or newer at run time.
 
 ```sh
 sudo apt install libclang-18-dev       # Debian, Ubuntu
+winget install LLVM.LLVM               # Windows
 cargo install --git https://github.com/mykvador/callmap
 ```
 
 If libclang lives somewhere unusual, point `LIBCLANG_PATH` at the directory
-that holds `libclang.so`. Development happens on Linux; macOS with Homebrew's
-`llvm` should work the same way but has not been tested yet.
+that holds it: `libclang.so` on Linux, `libclang.dll` on Windows, usually
+`C:\Program Files\LLVM\bin`. CI builds and tests on Linux and Windows;
+macOS with Homebrew's `llvm` should work the same way but has not been
+tried yet.
 
 ## Compile commands
 

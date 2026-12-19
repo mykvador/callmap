@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -21,7 +22,8 @@ mod assets {
 pub struct App {
     pub root: PathBuf,
     pub db: PathBuf,
-    names: Names,
+    pub names: Arc<RwLock<Names>>,
+    pub revision: Option<Arc<AtomicU64>>,
 }
 
 impl App {
@@ -31,7 +33,8 @@ impl App {
         Ok(App {
             root,
             db: db_path,
-            names,
+            names: Arc::new(RwLock::new(names)),
+            revision: None,
         })
     }
 }
@@ -82,7 +85,10 @@ fn handle(app: &App, conn: &Connection, req: Request) {
     let q = parse_query(query);
 
     if let Some(endpoint) = path.strip_prefix("/api/") {
-        let result = api(app, conn, endpoint, &q);
+        let result = (|| {
+            let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+            api(app, &tx, endpoint, &q)
+        })();
         let (status, body) = match result {
             Ok(Some(v)) => (200, v),
             Ok(None) => (404, json!({ "error": "not found" })),
@@ -138,15 +144,17 @@ fn api(
     let id = |key: &str| q.get(key).and_then(|v| v.parse::<i64>().ok());
 
     match endpoint {
+        "revision" => Ok(Some(json!(
+            app.revision.as_ref().map(|v| v.load(Ordering::Acquire))
+        ))),
         "search" => {
             let limit = q
                 .get("limit")
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(40)
                 .min(200);
-            let hits = app
-                .names
-                .search(q.get("q").map_or("", String::as_str), limit);
+            let names = app.names.read().unwrap();
+            let hits = names.search(q.get("q").map_or("", String::as_str), limit);
             Ok(Some(to_json(&hits)?))
         }
         "path" => {

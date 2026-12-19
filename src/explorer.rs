@@ -37,6 +37,7 @@ pub fn run() -> ExitCode {
         host: "127.0.0.1".into(),
         port: 7461,
         no_browser: false,
+        watch: false,
     };
     match crate::open(args) {
         Ok(()) => ExitCode::SUCCESS,

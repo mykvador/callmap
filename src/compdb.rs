@@ -80,6 +80,14 @@ pub fn guess(root: &Path) -> Vec<Unit> {
         "-fno-builtin".to_string(),
         format!("-I{}", root.display()),
     ];
+    // Avoid copying thousands of speculative include directories into
+    // every command on large trees. Real builds need their compilation DB.
+    if header_dirs.len() > 128 {
+        eprintln!(
+            "many header directories, limiting guessed paths to the root and include/. Supply compile_commands.json for accurate results"
+        );
+        header_dirs.retain(|p| p == root || p == &root.join("include"));
+    }
     args.extend(
         header_dirs
             .iter()

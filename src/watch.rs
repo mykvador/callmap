@@ -1,0 +1,62 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
+
+use notify::{EventKind, RecursiveMode, Watcher};
+
+use crate::{IndexArgs, clang, compdb, db, index, search::Names, server::App};
+
+pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
+    let (send, recv) = mpsc::sync_channel(1);
+    let root = app.root.clone();
+    let index_dir = root.join(".callmap");
+    let git = root.join(".git");
+    let mut watcher =
+        notify::recommended_watcher(move |result: notify::Result<notify::Event>| match result {
+            Ok(e)
+                if !matches!(e.kind, EventKind::Access(_))
+                    && e.paths
+                        .iter()
+                        .any(|p| !p.starts_with(&index_dir) && !p.starts_with(&git)) =>
+            {
+                let _ = send.try_send(());
+            }
+            Err(e) => eprintln!("watch: {e}"),
+            _ => {}
+        })
+        .map_err(|e| e.to_string())?;
+    watcher
+        .watch(&root, RecursiveMode::Recursive)
+        .map_err(|e| e.to_string())?;
+    if let Some(p) = args.compdb.as_ref().and_then(|p| compdb::canonical(p).ok()) {
+        if !p.starts_with(&root) {
+            watcher
+                .watch(&p, RecursiveMode::NonRecursive)
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    let names = app.names.clone();
+    let db = app.db.clone();
+    let revision = Arc::new(AtomicU64::new(1));
+    app.revision = Some(revision.clone());
+    let lib = clang::load()?;
+    std::thread::spawn(move || {
+        let _watcher = watcher;
+        clang::attach(&lib);
+        let refresh = || -> Result<(), String> {
+            index(&args)?;
+            let conn = db::open_ro(&db).map_err(|e| e.to_string())?;
+            let next = Names::load(&conn, &root).map_err(|e| e.to_string())?;
+            *names.write().unwrap() = next;
+            revision.fetch_add(1, Ordering::Release);
+            Ok(())
+        };
+        while recv.recv().is_ok() {
+            while recv.recv_timeout(Duration::from_millis(140)).is_ok() {}
+            if let Err(e) = refresh() {
+                eprintln!("watch: {e}");
+            }
+        }
+    });
+    Ok(())
+}

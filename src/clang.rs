@@ -11,6 +11,9 @@ use clang_sys::*;
 pub type Library = Arc<SharedLibrary>;
 
 pub fn load() -> Result<Library, String> {
+    if let Some(lib) = clang_sys::get_library() {
+        return Ok(lib);
+    }
     // A release zip carries libclang next to the executable; prefer it to
     // whatever the system has, unless the user pointed somewhere else.
     if std::env::var_os("LIBCLANG_PATH").is_none() {
@@ -20,6 +23,8 @@ pub fn load() -> Result<Library, String> {
         if let Some(dir) = dir {
             let name = if cfg!(windows) {
                 "libclang.dll"
+            } else if cfg!(target_os = "macos") {
+                "libclang.dylib"
             } else {
                 "libclang.so"
             };

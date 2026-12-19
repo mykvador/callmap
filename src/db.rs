@@ -9,7 +9,7 @@ use crate::model::{EdgeKind, Kind, flag, role};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS files (
     mtime INTEGER NOT NULL DEFAULT 0,
     size INTEGER NOT NULL DEFAULT 0,
     owner INTEGER,
+    refs INTEGER NOT NULL DEFAULT 0,
     shared INTEGER
 );
 CREATE TABLE IF NOT EXISTS units (
@@ -64,6 +65,9 @@ CREATE TABLE IF NOT EXISTS occurrences (
 CREATE INDEX IF NOT EXISTS definitions ON occurrences(symbol, file, unit) WHERE role & 1 != 0;
 CREATE INDEX IF NOT EXISTS occurrences_file ON occurrences (file, start);
 CREATE INDEX IF NOT EXISTS occurrences_symbol ON occurrences (symbol, container);
+CREATE INDEX IF NOT EXISTS occurrences_container ON occurrences(container);
+CREATE INDEX IF NOT EXISTS deps_file ON unit_deps(file);
+CREATE INDEX IF NOT EXISTS files_owner ON files(owner);
 CREATE INDEX IF NOT EXISTS occurrences_unit ON occurrences (unit);
 CREATE TABLE IF NOT EXISTS assigns (
     unit INTEGER NOT NULL,
@@ -74,6 +78,7 @@ CREATE TABLE IF NOT EXISTS assigns (
     value INTEGER NOT NULL,
     container INTEGER
 );
+CREATE INDEX IF NOT EXISTS assigns_value ON assigns(value);
 CREATE INDEX IF NOT EXISTS assigns_unit ON assigns (unit);
 CREATE INDEX IF NOT EXISTS assigns_pair ON assigns (slot, value);
 CREATE TABLE IF NOT EXISTS edges (
@@ -164,31 +169,7 @@ impl<'c> Writer<'c> {
             paths.insert(id, p.clone());
             files.insert(p, id);
         }
-        let mut symbols = HashMap::new();
-        let mut st = conn.prepare("SELECT usr, id, flags, file, line, start, name FROM symbols")?;
-        for row in st.query_map([], |r| {
-            let file: Option<i64> = r.get(3)?;
-            let place = match file {
-                Some(f) => Some((f, r.get(4)?, r.get(5)?)),
-                None => None,
-            };
-            let name = name_hash(&r.get::<_, String>(6)?);
-            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, place, name))
-        })? {
-            let (usr, id, flags, place, name): (String, i64, u8, _, u64) = row?;
-            let rank = place_rank(flags & flag::DEFINED != 0, place.is_some());
-            let external = flags & flag::EXTERNAL != 0;
-            symbols.insert(
-                usr,
-                Stored {
-                    id,
-                    rank,
-                    place,
-                    name,
-                    external,
-                },
-            );
-        }
+        let symbols = HashMap::new();
         Ok(Writer {
             conn,
             files,
@@ -228,6 +209,9 @@ impl<'c> Writer<'c> {
         }
 
         let mut ids = vec![0i64; facts.symbols.len()];
+        let mut lookup = self.conn.prepare_cached(
+            "SELECT id, flags, file, line, start, name FROM symbols WHERE usr=?1",
+        )?;
         let mut insert = self.conn.prepare_cached(
             "INSERT INTO symbols (usr, name, kind, parent, flags, type, file, line, start)
              VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8)",
@@ -246,7 +230,26 @@ impl<'c> Writer<'c> {
                 Some((f, l, c)) => (Some(f), Some(l), Some(c)),
                 None => (None, None, None),
             };
-            match self.symbols.get(&s.usr).copied() {
+            let existing = match self.symbols.get(&s.usr) {
+                Some(stored) => Some(*stored),
+                None => lookup
+                    .query_row([&s.usr], |r| {
+                        let flags: u8 = r.get(1)?;
+                        let place = match r.get::<_, Option<i64>>(2)? {
+                            Some(file) => Some((file, r.get(3)?, r.get(4)?)),
+                            None => None,
+                        };
+                        Ok(Stored {
+                            id: r.get(0)?,
+                            rank: place_rank(flags & flag::DEFINED != 0, place.is_some()),
+                            place,
+                            name: name_hash(&r.get::<_, String>(5)?),
+                            external: flags & flag::EXTERNAL != 0,
+                        })
+                    })
+                    .optional()?,
+            };
+            match existing {
                 Some(mut stored) => {
                     ids[i] = stored.id;
                     if rank > stored.rank
@@ -416,20 +419,25 @@ pub fn stat(path: &str) -> (i64, i64) {
     }
 }
 
-/// Collapse occurrences and assignments into the edge table the UI walks.
-/// Cheap enough to redo from scratch after every run.
-pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
-    let mut kinds: HashMap<i64, Kind> = HashMap::new();
-
-    {
-        let mut st = conn.prepare("SELECT id, kind FROM symbols")?;
-        let mut rows = st.query([])?;
-        while let Some(r) = rows.next()? {
-            let id: i64 = r.get(0)?;
-            kinds.insert(id, Kind::from_u8(r.get(1)?));
-        }
+/// Capture both sides of an edit. A vanished function or assignment
+/// still needs its old outgoing edges removed. Shared headers can have
+/// surviving facts from other units, so re-aggregate by source, not unit.
+pub fn touch(conn: &Connection, unit: i64) -> Result<()> {
+    for sql in [
+        "INSERT OR IGNORE INTO touched SELECT symbol FROM occurrences WHERE unit=?1",
+        "INSERT OR IGNORE INTO touched SELECT container FROM occurrences WHERE unit=?1 AND container IS NOT NULL",
+        "INSERT OR IGNORE INTO touched SELECT slot FROM assigns WHERE unit=?1",
+        "INSERT OR IGNORE INTO touched SELECT value FROM assigns WHERE unit=?1",
+        "INSERT OR IGNORE INTO sources SELECT container FROM occurrences WHERE unit=?1 AND container IS NOT NULL",
+        "INSERT OR IGNORE INTO sources SELECT slot FROM assigns WHERE unit=?1",
+        "INSERT OR IGNORE INTO changed SELECT file FROM occurrences WHERE unit=?1",
+    ] {
+        conn.prepare_cached(sql)?.execute([unit])?;
     }
+    Ok(())
+}
 
+pub fn rebuild_edges(conn: &Connection, full: bool) -> Result<usize> {
     // Files without an owner are walked by every unit that includes them, so
     // the same reference can be stored once per unit.
     let shared: HashSet<i64> = conn
@@ -440,9 +448,12 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
 
     let mut edges: HashMap<(i64, i64, EdgeKind), (u16, u32)> = HashMap::new();
     {
-        let mut st = conn.prepare(
-            "SELECT container, symbol, role, file, start FROM occurrences WHERE container IS NOT NULL",
-        )?;
+        let mut st = conn.prepare(&format!(
+            "SELECT o.container,o.symbol,o.role,o.file,o.start,s.kind FROM {} occurrences o
+             JOIN symbols s ON s.id=o.symbol WHERE o.container IS NOT NULL {}",
+            if full { "" } else { "sources t CROSS JOIN" },
+            if full { "" } else { "AND o.container=t.id" }
+        ))?;
         let mut rows = st.query([])?;
         while let Some(r) = rows.next()? {
             let src: i64 = r.get(0)?;
@@ -452,9 +463,7 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
             if shared.contains(&file) && !seen.insert((file, r.get(4)?, src, dst, role)) {
                 continue;
             }
-            let Some(&kind) = kinds.get(&dst) else {
-                continue;
-            };
+            let kind = Kind::from_u8(r.get(5)?);
             // Parameters and locals are private to their function; only
             // calls through them say anything about the program's shape.
             if matches!(kind, Kind::Param | Kind::Local) && role & crate::model::role::CALL == 0 {
@@ -469,7 +478,11 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
                 e.1 += 1;
             }
         }
-        let mut st = conn.prepare("SELECT slot, value, file, start FROM assigns")?;
+        let mut st = conn.prepare(if full {
+            "SELECT slot, value, file, start FROM assigns"
+        } else {
+            "SELECT slot,value,file,start FROM sources t CROSS JOIN assigns a WHERE a.slot=t.id"
+        })?;
         let mut rows = st.query([])?;
         let mut seen: HashSet<(i64, i64, i64, i64)> = HashSet::new();
         while let Some(r) = rows.next()? {
@@ -484,7 +497,14 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
         }
     }
 
-    conn.execute("DELETE FROM edges", [])?;
+    conn.execute(
+        if full {
+            "DELETE FROM edges"
+        } else {
+            "DELETE FROM edges WHERE src IN (SELECT id FROM sources)"
+        },
+        [],
+    )?;
     let mut ins =
         conn.prepare("INSERT INTO edges (src, dst, kind, roles, n) VALUES (?1, ?2, ?3, ?4, ?5)")?;
     for ((src, dst, kind), (roles, n)) in &edges {
@@ -497,21 +517,11 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
 /// its first declaration if it has none, in path order. The writer already
 /// picks places as units come in, but which units walked a header can shift
 /// during a run; the occurrences left at the end are the settled answer.
-pub fn place_symbols(conn: &Connection, parsed: &[i64], everything: bool) -> Result<usize> {
+pub fn place_symbols(conn: &Connection, everything: bool) -> Result<usize> {
     let from = if everything {
         "occurrences o"
     } else {
-        conn.execute_batch(
-            "CREATE TEMP TABLE IF NOT EXISTS touched (symbol INTEGER PRIMARY KEY);
-             DELETE FROM touched;",
-        )?;
-        let mut st = conn.prepare_cached(
-            "INSERT OR IGNORE INTO touched SELECT symbol FROM occurrences WHERE unit = ?1",
-        )?;
-        for u in parsed {
-            st.execute([u])?;
-        }
-        "touched t JOIN occurrences o ON o.symbol = t.symbol"
+        "touched t CROSS JOIN occurrences o ON o.symbol = t.symbol"
     };
     conn.execute(
         &format!(
@@ -540,23 +550,36 @@ pub fn place_symbols(conn: &Connection, parsed: &[i64], everything: bool) -> Res
 }
 
 /// Drop symbols nothing points at any more, e.g. after a file was edited.
-pub fn collect_garbage(conn: &Connection) -> Result<usize> {
-    // A struct survives while one of its fields does, so peel layer by layer.
-    // A source file nobody includes is never referenced, only a container.
-    let mut total = 0;
-    loop {
-        let n = conn.execute(
-            "DELETE FROM symbols WHERE
-                 id NOT IN (SELECT symbol FROM occurrences)
-             AND id NOT IN (SELECT container FROM occurrences WHERE container IS NOT NULL)
-             AND id NOT IN (SELECT slot FROM assigns)
-             AND id NOT IN (SELECT value FROM assigns)
-             AND id NOT IN (SELECT parent FROM symbols WHERE parent IS NOT NULL)",
-            [],
-        )?;
-        if n == 0 {
-            return Ok(total);
-        }
-        total += n;
+pub fn collect_garbage(conn: &Connection, full: bool) -> Result<()> {
+    if !full {
+        conn.execute_batch("WITH RECURSIVE ancestors(id) AS (
+            SELECT symbol FROM touched UNION SELECT parent FROM symbols s JOIN ancestors a ON s.id=a.id WHERE parent IS NOT NULL)
+            INSERT OR IGNORE INTO touched SELECT id FROM ancestors;")?;
     }
+    let mut del = conn.prepare(&format!(
+        "DELETE FROM symbols WHERE {}
+        NOT EXISTS (SELECT 1 FROM occurrences WHERE symbol=symbols.id)
+        AND NOT EXISTS (SELECT 1 FROM occurrences WHERE container=symbols.id)
+        AND NOT EXISTS (SELECT 1 FROM assigns WHERE slot=symbols.id)
+        AND NOT EXISTS (SELECT 1 FROM assigns WHERE value=symbols.id)
+        AND NOT EXISTS (SELECT 1 FROM symbols c WHERE c.parent=symbols.id)",
+        if full {
+            ""
+        } else {
+            "id IN (SELECT symbol FROM touched) AND"
+        }
+    ))?;
+    while del.execute([])? != 0 {}
+    Ok(())
+}
+
+pub fn reference_count(conn: &Connection, full: bool) -> Result<i64> {
+    if full {
+        conn.execute("INSERT OR IGNORE INTO changed SELECT id FROM files", [])?;
+    }
+    conn.execute_batch("UPDATE files SET refs=CASE WHEN shared=1 THEN
+      (SELECT count(*) FROM (SELECT DISTINCT start,symbol,role FROM occurrences WHERE file=files.id))
+      ELSE (SELECT count(*) FROM occurrences WHERE file=files.id) END
+      WHERE id IN (SELECT id FROM changed)")?;
+    conn.query_row("SELECT coalesce(sum(refs),0) FROM files", [], |r| r.get(0))
 }

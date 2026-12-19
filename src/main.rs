@@ -9,6 +9,7 @@ mod model;
 mod query;
 mod search;
 mod server;
+mod watch;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -42,6 +43,9 @@ struct OpenArgs {
     /// Only print the address
     #[arg(long)]
     no_browser: bool,
+    /// Re-index saved files and refresh the browser
+    #[arg(long)]
+    watch: bool,
 }
 
 #[derive(clap::Args)]
@@ -131,7 +135,10 @@ fn open(args: OpenArgs) -> Result<(), String> {
     let root = compdb::canonical(&args.index.root)
         .map_err(|e| format!("{}: {e}", args.index.root.display()))?;
     let db = root.join(".callmap/index.db");
-    let app = server::App::load(root, db)?;
+    let mut app = server::App::load(root, db)?;
+    if args.watch {
+        watch::start(&mut app, args.index)?;
+    }
     let (server, addr) = server::bind(&args.host, args.port)?;
     let url = format!("http://{addr}/");
     eprintln!("serving on {url}, press Ctrl+C to stop");

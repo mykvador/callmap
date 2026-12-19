@@ -1,4 +1,3 @@
-"""Build a standalone interactive HTML example using only the devices fixture."""
 import argparse
 import base64
 import json
@@ -67,7 +66,12 @@ def snapshot(binary, project):
                 if sites:
                     data[key] = sites
         db.close()
-        return data, "#/path/{}/{}/1".format(functions["main"], functions["on_event"])
+        modules = {}
+        for source in (WEB / "src").glob("*.ts"):
+            name = source.stem + ".js"
+            with urllib.request.urlopen(url[:-4] + "js/" + name, timeout=10) as response:
+                modules[name] = response.read().decode("utf8")
+        return data, modules, "#/path/{}/{}/1".format(functions["main"], functions["on_event"])
     finally:
         process.terminate()
         process.wait()
@@ -77,7 +81,7 @@ def inline(mime, raw):
     return "data:" + mime + ";base64," + base64.b64encode(raw).decode()
 
 
-def bundle(data, route):
+def bundle(data, scripts, route):
     html = (WEB / "index.html").read_text(encoding="utf8")
     links = re.findall(r'<link rel="stylesheet" href="([\w.-]+\.css)">', html)
     css = "\n".join((WEB / sheet).read_text(encoding="utf8") for sheet in links)
@@ -90,15 +94,12 @@ def bundle(data, route):
     html = html.replace("icon.svg", inline("image/svg+xml", (WEB/"icon.svg").read_bytes()))
     html = html.replace('<link rel="stylesheet" href="style.css">', "<style>" + css + "</style>")
     modules = {}
-    for module in (WEB / "js").glob("*.js"):
-        js = module.read_text(encoding="utf8").replace('from "./', 'from "demo/')
-        if module.name == "api.js":
-            start = js.index("  const res = await fetch")
-            end = js.index("\n}", start)
+    for name, js in scripts.items():
+        if name == "transport.js":
             adapter = (ROOT / "scripts/offline.js").read_text(encoding="utf8")
-            raw = json.dumps(data, separators=(",", ":"))
-            js = "const snapshot=" + raw + ";\n" + adapter + "\n" + js[:start] + "  return offline(path);" + js[end:]
-        modules["demo/" + module.name] = inline("text/javascript", js.encode())
+            js = "const snapshot=" + json.dumps(data, separators=(",", ":")) + ";\n" + adapter
+        js = js.replace('from "./', 'from "demo/')
+        modules["demo/" + name] = inline("text/javascript", js.encode())
     tags = '<script type="importmap">' + json.dumps({"imports": modules}) + '</script>'
     tags += '<script type="module">if (!location.hash) history.replaceState(null,"","' + route
     tags += '"); await import("demo/main.js");</script>'

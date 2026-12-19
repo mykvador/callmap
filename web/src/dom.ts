@@ -1,23 +1,16 @@
-// @ts-check
+export type Child = Node | string | number | null | undefined | false;
 
-/**
- * @typedef {Node | string | number | null | undefined | false} Child
- */
-
-/**
- * @template {keyof HTMLElementTagNameMap} K
- * @param {K} tag
- * @param {Record<string, unknown> | null} [props]
- * @param {...(Child | Child[])} kids
- * @returns {HTMLElementTagNameMap[K]}
- */
-export function h(tag, props, ...kids) {
+export function h<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props?: Record<string, unknown> | null,
+  ...kids: (Child | Child[])[]
+): HTMLElementTagNameMap[K] {
   const el = document.createElement(tag);
   if (props) {
     for (const [key, value] of Object.entries(props)) {
       if (value == null || value === false) continue;
       if (key.startsWith("on") && typeof value === "function") {
-        el.addEventListener(key.slice(2), /** @type {EventListener} */ (value));
+        el.addEventListener(key.slice(2), value as EventListener);
       } else if (key === "class") {
         el.className = String(value);
       } else {
@@ -25,44 +18,30 @@ export function h(tag, props, ...kids) {
       }
     }
   }
+
   append(el, kids);
   return el;
 }
 
-/**
- * @param {Element} el
- * @param {(Child | Child[])[]} kids
- */
-function append(el, kids) {
+function append(el: Element, kids: (Child | Child[])[]) {
   for (const kid of kids) {
     if (Array.isArray(kid)) append(el, kid);
     else if (kid != null && kid !== false) el.append(typeof kid === "number" ? String(kid) : kid);
   }
 }
-
 const SVG = "http://www.w3.org/2000/svg";
 
-/**
- * @param {string} tag
- * @param {Record<string, string | number>} [attrs]
- * @returns {SVGElement}
- */
-export function svg(tag, attrs = {}) {
-  const el = /** @type {SVGElement} */ (document.createElementNS(SVG, tag));
+export function svg(tag: string, attrs: Record<string, string | number> = {}): SVGElement {
+  const el = document.createElementNS(SVG, tag) as SVGElement;
   for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
   return el;
 }
 
-/** @param {string} s */
-export function escape(s) {
+export function escape(s: string) {
   return s.replace(/[&<>"]/g, (c) => (c === "&" ? "&amp;" : c === "<" ? "&lt;" : c === ">" ? "&gt;" : "&quot;"));
 }
 
-/**
- * Runs `fn` at most once per frame however often it is asked for.
- * @param {() => void} fn
- */
-export function perFrame(fn) {
+export function perFrame(fn: () => void) {
   let queued = false;
   return () => {
     if (queued) return;

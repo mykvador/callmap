@@ -1,31 +1,33 @@
-// @ts-check
-import { h } from "./dom.js";
+import type { TreeEntry } from "./api.ts";
+import { h } from "./dom.ts";
 
-/** @typedef {import("./api.js").TreeEntry} TreeEntry */
-
-/**
- * @typedef {{ name: string, path: string, dirs: Map<string, Dir>, files: { name: string, entry: TreeEntry }[] }} Dir
- */
+export type Dir = {
+  name: string;
+  path: string;
+  dirs: Map<string, Dir>;
+  files: {
+    name: string;
+    entry: TreeEntry;
+  }[];
+};
 
 export class Files {
-  /**
-   * @param {HTMLElement} el
-   * @param {(entry: TreeEntry) => void} open
-   */
-  constructor(el, open) {
+  el: HTMLElement;
+  open: (entry: TreeEntry) => void;
+  root: Dir | null;
+  expanded: Set<string>;
+  current: number;
+
+  constructor(el: HTMLElement, open: (entry: TreeEntry) => void) {
     this.el = el;
     this.open = open;
-    /** @type {Dir | null} */
     this.root = null;
-    /** @type {Set<string>} */
     this.expanded = new Set();
     this.current = -1;
   }
 
-  /** @param {TreeEntry[]} entries */
-  load(entries) {
-    /** @type {Dir} */
-    const root = { name: "", path: "", dirs: new Map(), files: [] };
+  load(entries: TreeEntry[]) {
+    const root: Dir = { name: "", path: "", dirs: new Map(), files: [] };
     for (const entry of entries) {
       const parts = entry[2].split("/");
       let dir = root;
@@ -39,22 +41,16 @@ export class Files {
       }
       dir.files.push({ name: parts[parts.length - 1], entry });
     }
-    // A single top directory says nothing; open it.
     let top = root;
     while (top.files.length === 0 && top.dirs.size === 1) {
-      top = /** @type {Dir} */ (top.dirs.values().next().value);
+      top = top.dirs.values().next().value as Dir;
       this.expanded.add(top.path);
     }
     this.root = root;
     this.render();
   }
 
-  /**
-   * Marks the file being read and opens the directories above it.
-   * @param {number} file
-   * @param {string} [path]
-   */
-  select(file, path) {
+  select(file: number, path?: string) {
     this.current = file;
     if (path) {
       const parts = path.split("/");
@@ -70,11 +66,7 @@ export class Files {
     this.el.scrollTop = scroll;
   }
 
-  /**
-   * @param {Dir} dir
-   * @param {number} depth
-   */
-  dir(dir, depth) {
+  dir(dir: Dir, depth: number) {
     const ul = h("ul", { role: depth ? "group" : "tree" });
     const dirs = [...dir.dirs.values()].sort((a, b) => a.name.localeCompare(b.name));
     for (const d of dirs) {

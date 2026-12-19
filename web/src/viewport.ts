@@ -1,37 +1,57 @@
-// @ts-check
-import { h, svg, perFrame } from "./dom.js";
-import { tool } from "./icons.js";
-import { bounds, height, width } from "./flow-model.js";
+import type { Layout, Point } from "./flow-model.ts";
+import { h, svg, perFrame } from "./dom.ts";
+import { tool } from "./icons.ts";
+import { bounds, height, width } from "./flow-model.ts";
 
-/**
- * @typedef {import("./flow-model.js").Layout} Layout
- * @typedef {import("./flow-model.js").Point} Point
- * @typedef {{ x:number, y:number, z:number }} Camera
- * @typedef {Point & { start:Point, node?:number, dragged:boolean }} Drag
- */
+export type Camera = {
+  x: number;
+  y: number;
+  z: number;
+};
 
-/** @param {number} v */
-const scale = (v) => Math.max(0.08, Math.min(2.8, v));
-
-/** @param {Point} a @param {Point} b */
-const distance = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+export type Drag = Point & {
+  start: Point;
+  node?: number;
+  dragged: boolean;
+};
+const scale = (v: number) => Math.max(0.08, Math.min(2.8, v));
+const distance = (a: Point, b: Point) => Math.hypot(a.x - b.x, a.y - b.y);
 
 export class Viewport {
-  /**
-   * @param {HTMLElement} area
-   * @param {SVGElement} scene
-   * @param {SVGElement} world
-   * @param {(id:number,dx:number,dy:number)=>void} moveNode
-   */
-  constructor(area, scene, world, moveNode) {
+  area: HTMLElement;
+  world: SVGElement;
+  moveNode: (id: number, dx: number, dy: number) => void;
+  camera: {
+    x: number;
+    y: number;
+    z: number;
+  };
+  auto: boolean;
+  model: Layout | undefined;
+  mini: SVGSVGElement;
+  window: SVGElement;
+  value: HTMLButtonElement;
+  controls: HTMLDivElement;
+  resize: ResizeObserver;
+  w: number;
+  h: number;
+  request: () => void;
+  points: Map<number, Drag>;
+  suppress: boolean;
+
+  constructor(
+    area: HTMLElement,
+    scene: SVGElement,
+    world: SVGElement,
+    moveNode: (id: number, dx: number, dy: number) => void,
+  ) {
     this.area = area;
     this.world = world;
     this.moveNode = moveNode;
     this.camera = { x: 0, y: 0, z: 1 };
     this.auto = true;
-    /** @type {Layout | undefined} */
     this.model = undefined;
-    this.mini = /** @type {SVGSVGElement} */ (svg("svg", { class: "minimap", "aria-label": "Map overview" }));
+    this.mini = svg("svg", { class: "minimap", "aria-label": "Map overview" }) as SVGSVGElement;
     this.window = svg("rect", { class: "visible", rx: 5 });
     this.value = h("button", { class: "scale", onclick: () => this.zoom(1), title: "Actual size" }, "100%");
     this.controls = h(
@@ -67,7 +87,6 @@ export class Viewport {
     this.h = area.clientHeight;
     this.resize.observe(area);
     this.request = perFrame(() => this.paint());
-    /** @type {Map<number, Drag>} */
     this.points = new Map();
     this.suppress = false;
     scene.addEventListener(
@@ -105,12 +124,11 @@ export class Viewport {
       } else this.pan(p.x - prev.x, p.y - prev.y);
       Object.assign(prev, p);
     });
-    /** @param {PointerEvent} e */
-    const done = (e) => {
+    const done = (e: PointerEvent) => {
       this.points.delete(e.pointerId);
       if (!this.points.size) area.classList.remove("dragging");
     };
-    for (const type of /** @type {const} */ (["pointercancel", "pointerup", "lostpointercapture"]))
+    for (const type of ["pointercancel", "pointerup", "lostpointercapture"] as const)
       scene.addEventListener(type, done);
     scene.addEventListener(
       "click",
@@ -152,14 +170,12 @@ export class Viewport {
     });
   }
 
-  /** @param {MouseEvent} e */
-  local(e) {
+  local(e: MouseEvent) {
     const r = this.area.getBoundingClientRect();
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
-  /** @param {Layout} model */
-  update(model) {
+  update(model: Layout) {
     this.model = model;
     const r = bounds(model);
     this.mini.setAttribute("viewBox", `${r.left} ${r.top} ${r.width} ${r.height}`);
@@ -184,8 +200,7 @@ export class Viewport {
     this.auto = true;
   }
 
-  /** @param {Point} p @param {number} z */
-  center(p, z) {
+  center(p: Point, z: number) {
     this.auto = false;
     this.camera = {
       z,
@@ -195,8 +210,7 @@ export class Viewport {
     this.paint();
   }
 
-  /** @param {number} value @param {Point} [origin] */
-  zoom(value, origin) {
+  zoom(value: number, origin?: Point) {
     this.auto = false;
     const { x, y, z } = this.camera;
     const p = origin ?? { x: this.area.clientWidth / 2, y: this.area.clientHeight / 2 };
@@ -205,8 +219,7 @@ export class Viewport {
     this.request();
   }
 
-  /** @param {number} dx @param {number} dy */
-  pan(dx, dy) {
+  pan(dx: number, dy: number) {
     this.auto = false;
     this.camera.x += dx;
     this.camera.y += dy;

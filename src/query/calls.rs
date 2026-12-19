@@ -169,8 +169,6 @@ impl Query<'_> {
         Ok(self.resolve(slot, None, None)?.0)
     }
 
-    // only the first assignment belongs to the receiver. a callback
-    // forwarded through another slot has its own assignment sites
     fn resolve(
         &self,
         slot: i64,

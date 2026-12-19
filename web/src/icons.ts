@@ -1,6 +1,4 @@
-// @ts-check
-import { svg, h } from "./dom.js";
-
+import { svg, h } from "./dom.ts";
 const paths = {
   graph:
     "M5 9V6a2 2 0 0 1 2-2h4M5 15v3a2 2 0 0 0 2 2h4M8 12h8 M2 9h6v6H2z M16 9h6v6h-6z M11 1h6v6h-6z M11 17h6v6h-6z",
@@ -41,8 +39,7 @@ const paths = {
   settings: "M3 6h5m4 0h9M3 12h11m4 0h3M3 18h2m4 0h12 M8 4h4v4H8zM14 10h4v4h-4zM5 16h4v4H5z",
 };
 
-/** @param {keyof typeof paths} name @param {number} [size] */
-export function icon(name, size = 17) {
+export function icon(name: keyof typeof paths, size: number = 17) {
   const el = svg("svg", {
     class: "icon",
     width: size,
@@ -59,8 +56,7 @@ export function icon(name, size = 17) {
   return el;
 }
 
-/** @param {keyof typeof paths} name @param {string} title @param {()=>void} click @param {string} [text] */
-export function tool(name, title, click, text) {
+export function tool(name: keyof typeof paths, title: string, click: () => void, text?: string) {
   return h(
     "button",
     { type: "button", class: "tool", title, "aria-label": title, onclick: click },

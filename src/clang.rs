@@ -14,8 +14,6 @@ pub fn load() -> Result<Library, String> {
     if let Some(lib) = clang_sys::get_library() {
         return Ok(lib);
     }
-    // A release zip carries libclang next to the executable; prefer it to
-    // whatever the system has, unless the user pointed somewhere else.
     if std::env::var_os("LIBCLANG_PATH").is_none() {
         let dir = std::env::current_exe()
             .ok()
@@ -29,7 +27,6 @@ pub fn load() -> Result<Library, String> {
                 "libclang.so"
             };
             if dir.join(name).is_file() {
-                // Nothing else runs yet: this happens before any thread starts.
                 unsafe { std::env::set_var("LIBCLANG_PATH", &dir) };
             }
         }
@@ -41,7 +38,6 @@ pub fn load() -> Result<Library, String> {
     Ok(clang_sys::get_library().expect("library was just loaded"))
 }
 
-/// libclang keeps its function table per thread; every worker has to attach to it.
 pub fn attach(lib: &Arc<SharedLibrary>) {
     clang_sys::set_library(Some(lib.clone()));
 }
@@ -289,8 +285,6 @@ impl Cursor {
         Cursor(unsafe { clang_Cursor_getArgument(self.0, i) })
     }
 
-    /// Location after macro expansion, except that tokens passed as macro
-    /// arguments keep the position where they were written.
     pub fn location(self) -> Option<Loc> {
         file_loc(unsafe { clang_getCursorLocation(self.0) })
     }
@@ -317,7 +311,6 @@ impl Cursor {
         out
     }
 
-    /// Fields of the struct or union this expression or declaration has as its type.
     pub fn record_fields(self) -> Vec<Cursor> {
         extern "C" fn push(c: CXCursor, data: CXClientData) -> CXVisitorResult {
             let out = unsafe { &mut *(data as *mut Vec<Cursor>) };
@@ -338,8 +331,6 @@ impl Cursor {
         }
     }
 
-    /// True for functions, pointers to functions and arrays of such pointers:
-    /// anything a call can eventually go through.
     pub fn is_function_pointer(self) -> bool {
         unsafe {
             let mut ty = clang_getCanonicalType(clang_getCursorType(self.0));

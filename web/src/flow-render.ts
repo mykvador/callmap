@@ -1,31 +1,20 @@
-// @ts-check
-import { svg } from "./dom.js";
-import { access, basename, kindName, label, signature } from "./names.js";
-import { curve, height, width, port as connector } from "./flow-model.js";
+import type { Expansion, Layout, Link, Vertex } from "./flow-model.ts";
+import { svg } from "./dom.ts";
+import { access, basename, kindName, label, signature } from "./names.ts";
+import { curve, height, width, port as connector } from "./flow-model.ts";
 
-/**
- * @typedef {import("./flow-model.js").Layout} Layout
- * @typedef {import("./flow-model.js").Vertex} Vertex
- * @typedef {import("./flow-model.js").Link} Link
- * @typedef {import("./flow-model.js").Expansion} Expansion
- */
-
-/** @param {string} content @param {number} x @param {number} y @param {string} cls */
-function text(content, x, y, cls) {
+function text(content: string, x: number, y: number, cls: string) {
   const t = svg("text", { x, y, class: cls });
   t.textContent = content;
   return t;
 }
 
-/** @param {string} value */
-function title(value) {
+function title(value: string) {
   const t = svg("title");
   t.textContent = value;
   return t;
 }
-
-/** @param {string} s @param {number} max */
-const trim = (s, max) => (s.length > max ? s.slice(0, max - 1) + "…" : s);
+const trim = (s: string, max: number) => (s.length > max ? s.slice(0, max - 1) + "…" : s);
 
 export function arrows() {
   const defs = svg("defs");
@@ -45,7 +34,6 @@ export function arrows() {
   }
   return defs;
 }
-
 const glyphs = {
   function: "ƒ",
   struct: "{}",
@@ -61,8 +49,7 @@ const glyphs = {
   local: "v",
 };
 
-/** @param {Vertex} node @param {boolean} root @param {Expansion} expanded */
-export function card(node, root, expanded) {
+export function card(node: Vertex, root: boolean, expanded: Expansion) {
   const { sym: s, x, y } = node;
   const name = label(s, true);
   const source = s.path
@@ -138,15 +125,13 @@ export function card(node, root, expanded) {
   return group;
 }
 
-/** @param {Link} link */
-export function relation(link) {
+export function relation(link: Link) {
   if (link.via) return "via " + label(link.via, true);
   if (link.kind === "data") return access(link.roles) || link.text;
   return link.text;
 }
 
-/** @param {Link} link @param {string} key */
-export function wire(link, key) {
+export function wire(link: Link, key: string) {
   const name = `${label(link.src, true)} → ${label(link.dst, true)} · ${relation(link)}`;
   const g = svg("g", {
     class: "arc " + link.kind,
@@ -163,10 +148,8 @@ export function wire(link, key) {
   return g;
 }
 
-/** @param {Layout} model @param {Map<string, SVGElement>} paths */
-export function positionWires(model, paths) {
-  /** @type {Map<string,string[]>} */
-  const pairs = new Map();
+export function positionWires(model: Layout, paths: Map<string, SVGElement>) {
+  const pairs: Map<string, string[]> = new Map();
   for (const [key, l] of model.links) {
     const pair = [l.src.id, l.dst.id].sort().join("-");
     const all = pairs.get(pair) ?? [];

@@ -30,9 +30,6 @@ pub struct Hit<'a> {
     pub line: Option<i64>,
 }
 
-/// Name lookup over every symbol worth jumping to, held in memory. A linear
-/// scan over half a million names is a few milliseconds, which beats keeping
-/// a fuzzy index in sync.
 pub struct Names {
     entries: Vec<Entry>,
 }
@@ -77,7 +74,6 @@ impl Names {
         if query.is_empty() {
             return Vec::new();
         }
-        // "ops.open" or "ops::open" narrows to a member of a struct.
         let (scope, needle) = match query.rsplit_once(['.', ':']) {
             Some((s, n)) if !s.is_empty() => (Some(s.trim_end_matches(':').to_lowercase()), n),
             _ => (None, query),
@@ -104,7 +100,6 @@ impl Names {
             }
             scored.push((score, i));
         }
-        // Entries are pre-sorted by length, so a stable sort keeps short names first.
         scored.sort_by_key(|&(s, _)| s);
         scored
             .into_iter()
@@ -136,8 +131,6 @@ fn kind_rank(k: Kind) -> u32 {
     }
 }
 
-/// Lower is better; None means no match. Exact beats prefix beats a match
-/// at word boundaries (`dev_op` for `device_open`) beats a plain substring.
 fn score(name: &str, lower: &str, query: &str, query_lower: &str) -> Option<u32> {
     if name == query {
         return Some(0);
@@ -166,8 +159,6 @@ fn score(name: &str, lower: &str, query: &str, query_lower: &str) -> Option<u32>
     subsequence_gaps(lower, query_lower).map(|g| 7 + g.min(200))
 }
 
-/// Every `_`-separated piece of the query is a prefix of consecutive words
-/// of the name, in order.
 fn boundary_match(name: &str, query: &str) -> bool {
     let mut words = name.split('_').filter(|w| !w.is_empty());
     'outer: for piece in query.split('_').filter(|p| !p.is_empty()) {

@@ -34,8 +34,6 @@ impl Search<'_, '_> {
                 via: None,
             },
         )]);
-        // settle an entire layer before following it. break ties in favour
-        // of fewer speculative calls without making a longer path win
         let mut distance = HashMap::from([(from, (0, 0))]);
         let mut depth = 0;
         while !frontier.is_empty() && !parent.contains_key(&to) {
@@ -92,7 +90,6 @@ impl Search<'_, '_> {
         Ok(Some(path))
     }
 
-    // Yen's loopless paths. keep the best unused deviations for the next round
     fn alternatives(
         &mut self,
         first: Vec<Link>,

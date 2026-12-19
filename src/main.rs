@@ -26,9 +26,9 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Build or refresh the index for a project
+    #[command(about = "Build or refresh the index for a project")]
     Index(IndexArgs),
-    /// Refresh the index, then serve the map and open it in a browser
+    #[command(about = "Refresh the index, then serve the map and open it in a browser")]
     Open(OpenArgs),
     #[command(flatten)]
     Read(commands::Request),
@@ -38,32 +38,33 @@ enum Command {
 struct OpenArgs {
     #[command(flatten)]
     index: IndexArgs,
-    /// Address to listen on; use 0.0.0.0 to reach it from another machine
-    #[arg(long, default_value = "127.0.0.1")]
+    #[arg(
+        long,
+        default_value = "127.0.0.1",
+        help = "Listen address (loopback by default)"
+    )]
     host: String,
     #[arg(long, default_value_t = 7461)]
     port: u16,
-    /// Only print the address
-    #[arg(long)]
+    #[arg(long, help = "Only print the address")]
     no_browser: bool,
-    /// Re-index saved files and refresh the browser
-    #[arg(long)]
+    #[arg(long, help = "Re-index saved files and refresh the browser")]
     watch: bool,
 }
 
 #[derive(clap::Args)]
 struct IndexArgs {
-    /// Project root
-    #[arg(default_value = ".")]
+    #[arg(default_value = ".", help = "Project root")]
     root: PathBuf,
-    /// compile_commands.json to use instead of looking for one
-    #[arg(short = 'p', long)]
+    #[arg(
+        short = 'p',
+        long,
+        help = "compile_commands.json to use instead of looking for one"
+    )]
     compdb: Option<PathBuf>,
-    /// Parallel parsers
-    #[arg(short, long)]
+    #[arg(short, long, help = "Parallel parsers")]
     jobs: Option<usize>,
-    /// Print every file as it is indexed
-    #[arg(short, long)]
+    #[arg(short, long, help = "Print every file as it is indexed")]
     verbose: bool,
 }
 

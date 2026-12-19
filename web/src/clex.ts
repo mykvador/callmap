@@ -1,13 +1,9 @@
-// @ts-check
-
-// Token classes, shared with code.js.
 export const PLAIN = 0;
 export const COMMENT = 1;
 export const STRING = 2;
 export const NUMBER = 3;
 export const KEYWORD = 4;
 export const DIRECTIVE = 5;
-
 const KEYWORDS = new Set(
   (
     "auto break case char const continue default do double else enum extern float for goto if " +
@@ -19,43 +15,22 @@ const KEYWORDS = new Set(
     "__builtin_expect __label__"
   ).split(" "),
 );
+const isIdentStart = (c: number) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 || c === 36;
+const isIdent = (c: number) => isIdentStart(c) || (c >= 48 && c <= 57);
+const isDigit = (c: number) => c >= 48 && c <= 57;
 
-/** @param {number} c */
-const isIdentStart = (c) => (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 95 || c === 36;
-/** @param {number} c */
-const isIdent = (c) => isIdentStart(c) || (c >= 48 && c <= 57);
-/** @param {number} c */
-const isDigit = (c) => c >= 48 && c <= 57;
-
-/**
- * Whether the sign at `j` belongs to the number starting at `i`: 1e-9, 0x1p+3.
- * @param {string} line
- * @param {number} i
- * @param {number} j
- */
-function exponent(line, i, j) {
+function exponent(line: string, i: number, j: number) {
   const prev = line[j - 1];
   const hex = line[i] === "0" && (line[i + 1] === "x" || line[i + 1] === "X");
   return hex ? prev === "p" || prev === "P" : prev === "e" || prev === "E";
 }
 
-/**
- * Colours one line. `inComment` says whether the line starts inside a block
- * comment; the return value says whether the next one does.
- *
- * @param {string} line
- * @param {boolean} inComment
- * @param {Uint8Array | null} out one class per UTF-16 unit, or null to only track state
- * @returns {boolean}
- */
-export function lexLine(line, inComment, out) {
+export function lexLine(line: string, inComment: boolean, out: Uint8Array | null): boolean {
   const n = line.length;
   let i = 0;
-  /** @param {number} from @param {number} to @param {number} cls */
-  const mark = (from, to, cls) => {
+  const mark = (from: number, to: number, cls: number) => {
     if (out) out.fill(cls, from, to);
   };
-
   if (inComment) {
     const end = line.indexOf("*/");
     if (end < 0) {
@@ -65,7 +40,6 @@ export function lexLine(line, inComment, out) {
     mark(0, end + 2, COMMENT);
     i = end + 2;
   }
-
   let lineStart = true;
   let include = false;
   while (i < n) {

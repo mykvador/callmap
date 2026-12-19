@@ -1,29 +1,44 @@
-// @ts-check
-import { edgeOf } from "./graph.js";
+import type { Neighborhood, Sym } from "./api.ts";
+import type { Edge } from "./graph.ts";
+import { edgeOf } from "./graph.ts";
 
-/**
- * @typedef {import("./api.js").Sym} Sym
- * @typedef {import("./api.js").Neighborhood} Neighborhood
- * @typedef {import("./graph.js").Edge} Edge
- * @typedef {"call"|"via"|"data"} Relation
- * @typedef {{src:Sym, dst:Sym, kind:Relation, edge:Edge|null, text:string, via?:Sym, roles:number}} Link
- * @typedef {{x:number,y:number}} Point
- * @typedef {Point & {sym:Sym,col:number,portrait:boolean,incoming:number,outgoing:number}} Vertex
- * @typedef {Map<number,[number,number]>} Expansion
- * @typedef {ReturnType<typeof layout>} Layout
- */
+export type Relation = "call" | "via" | "data";
 
+export type Link = {
+  src: Sym;
+  dst: Sym;
+  kind: Relation;
+  edge: Edge | null;
+  text: string;
+  via?: Sym;
+  roles: number;
+};
+
+export type Point = {
+  x: number;
+  y: number;
+};
+
+export type Vertex = Point & {
+  sym: Sym;
+  col: number;
+  portrait: boolean;
+  incoming: number;
+  outgoing: number;
+};
+
+export type Expansion = Map<number, [number, number]>;
+
+export type Layout = ReturnType<typeof layout>;
 export const width = 206,
   height = 76,
   dx = 305,
   dy = 105,
   batch = 5;
 
-/** @param {Neighborhood} n @param {boolean} incoming */
-export function neighbors(n, incoming) {
+export function neighbors(n: Neighborhood, incoming: boolean) {
   const center = n.symbol;
-  /** @type {Link[]} */
-  const links = [];
+  const links: Link[] = [];
   for (const group of incoming ? n.incoming : n.outgoing) {
     for (const item of group.items) {
       const other = item.sym;
@@ -58,27 +73,20 @@ export function neighbors(n, incoming) {
   }
   return links;
 }
+export const linkKey = ({ src, dst, kind, via }: Link) => [src.id, dst.id, kind, via?.id].join("/");
 
-/** @param {Link} link */
-export const linkKey = ({ src, dst, kind, via }) => [src.id, dst.id, kind, via?.id].join("/");
-
-/**
- * @param {Sym} root
- * @param {Map<number,Neighborhood>} known
- * @param {Expansion} expanded
- * @param {Map<number, Point>} moved
- * @param {Set<Relation>} visible
- * @param {boolean} [portrait]
- */
-export function layout(root, known, expanded, moved, visible, portrait = false) {
-  /** @type {Map<number,Vertex>} */
-  const nodes = new Map();
-  /** @type {Map<string,Link>} */
-  const links = new Map();
-  /** @type {Map<number,Vertex[]>} */
-  const columns = new Map();
-  /** @param {Sym} sym @param {number} col */
-  function insert(sym, col) {
+export function layout(
+  root: Sym,
+  known: Map<number, Neighborhood>,
+  expanded: Expansion,
+  moved: Map<number, Point>,
+  visible: Set<Relation>,
+  portrait: boolean = false,
+) {
+  const nodes: Map<number, Vertex> = new Map();
+  const links: Map<string, Link> = new Map();
+  const columns: Map<number, Vertex[]> = new Map();
+  function insert(sym: Sym, col: number) {
     if (nodes.has(sym.id)) return;
     const node = { sym, col, portrait, x: col * dx, y: 0, incoming: -1, outgoing: -1 };
     nodes.set(sym.id, node);
@@ -86,8 +94,8 @@ export function layout(root, known, expanded, moved, visible, portrait = false) 
     column.push(node);
     columns.set(col, column);
   }
+
   insert(root, 0);
-  // iterating a Map also visits nodes added during this pass
   for (const node of nodes.values()) {
     const id = node.sym.id;
     const n = known.get(id);
@@ -136,8 +144,7 @@ export function layout(root, known, expanded, moved, visible, portrait = false) 
   return { nodes, links };
 }
 
-/** @param {Layout} model */
-export function bounds(model) {
+export function bounds(model: Layout) {
   let left = Infinity,
     top = Infinity,
     right = -Infinity,
@@ -151,8 +158,7 @@ export function bounds(model) {
   return { left, top, width: right - left, height: bottom - top };
 }
 
-/** @param {Vertex} node @param {number} side */
-export function port(node, side) {
+export function port(node: Vertex, side: number) {
   const sign = side ? 1 : -1;
   if (!node.portrait) return { x: (sign * width) / 2, y: 0 };
   if (node.col && Math.abs(node.x) > 70) {
@@ -161,8 +167,7 @@ export function port(node, side) {
   return { x: 0, y: (sign * height) / 2 };
 }
 
-/** @param {Vertex} a @param {Vertex} b @param {number} [offset] */
-export function curve(a, b, offset = 0) {
+export function curve(a: Vertex, b: Vertex, offset: number = 0) {
   if (a === b) {
     return `M${a.x - 40} ${a.y - height / 2}c-24 -40 104 -40 80 -1`;
   }

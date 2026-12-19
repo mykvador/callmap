@@ -10,17 +10,15 @@ use crate::{compdb, db, search::Names};
 
 #[derive(Args)]
 pub struct Input {
-    /// Project with an existing .callmap index
-    #[arg(default_value = ".")]
+    #[arg(default_value = ".", help = "Project with an existing .callmap index")]
     root: PathBuf,
-    /// Emit machine-readable JSON
-    #[arg(long)]
+    #[arg(long, help = "Emit machine-readable JSON")]
     json: bool,
 }
 
 #[derive(Subcommand)]
 pub enum Request {
-    /// Show compiler errors and index coverage
+    #[command(about = "Show compiler errors and index coverage")]
     Doctor {
         #[command(flatten)]
         input: Input,
@@ -29,7 +27,7 @@ pub enum Request {
         #[arg(long, default_value_t = 50)]
         limit: usize,
     },
-    /// Find symbols by name or by type.member
+    #[command(about = "Find symbols by name or by type.member")]
     Search {
         query: String,
         #[command(flatten)]
@@ -39,34 +37,31 @@ pub enum Request {
         #[arg(long, default_value_t = 40)]
         limit: usize,
     },
-    /// Show calls, uses and members of a symbol
+    #[command(about = "Show calls, uses and members of a symbol")]
     Inspect {
         symbol: String,
         #[command(flatten)]
         input: Input,
     },
-    /// Trace calls between two functions
+    #[command(about = "Trace calls between two functions")]
     Path {
         from: String,
         to: String,
         #[command(flatten)]
         input: Input,
-        /// Consider possible calls through pointers
-        #[arg(long)]
+        #[arg(long, help = "Consider possible calls through pointers")]
         indirect: bool,
-        /// Number of alternative routes including the shortest
-        #[arg(long,default_value_t=1,value_parser=clap::value_parser!(u8).range(1..=5))]
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=5), help = "Number of alternative routes including the shortest")]
         limit: u8,
-        /// Omit a function from the search (repeatable)
-        #[arg(long)]
+        #[arg(long, help = "Omit a function from the search (repeatable)")]
         avoid: Vec<String>,
     },
-    /// List users of a function, field or global and their callers
+    #[command(about = "List users of a function, field or global and their callers")]
     Impact {
         symbol: String,
         #[command(flatten)]
         input: Input,
-        #[arg(long,default_value_t=3,value_parser=clap::value_parser!(u8).range(1..=12))]
+        #[arg(long, default_value_t = 3, value_parser = clap::value_parser!(u8).range(1..=12))]
         depth: u8,
         #[arg(long)]
         indirect: bool,

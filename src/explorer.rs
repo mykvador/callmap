@@ -1,7 +1,3 @@
-//! What happens when callmap.exe is opened from Explorer rather than from a
-//! terminal: there are no arguments to read, and the console window closes
-//! the moment the program exits, taking any message with it.
-
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
@@ -10,8 +6,6 @@ unsafe extern "system" {
     fn GetConsoleProcessList(list: *mut u32, count: u32) -> u32;
 }
 
-/// True when this process is alone in its console, which is the case when
-/// Explorer made the console for it, and not when a shell already had one.
 pub fn own_console() -> bool {
     let mut ids = [0u32; 2];
     unsafe { GetConsoleProcessList(ids.as_mut_ptr(), ids.len() as u32) == 1 }
@@ -48,8 +42,6 @@ pub fn run() -> ExitCode {
     }
 }
 
-/// The standard folder picker, shown through PowerShell so callmap does not
-/// have to carry a GUI toolkit for one dialog.
 fn pick_folder() -> Option<PathBuf> {
     const SCRIPT: &str = "
         Add-Type -AssemblyName System.Windows.Forms
@@ -68,7 +60,6 @@ fn pick_folder() -> Option<PathBuf> {
     (!path.is_empty()).then(|| PathBuf::from(path))
 }
 
-/// When the dialog cannot be shown or is closed, a path can still be pasted.
 fn type_folder() -> Option<PathBuf> {
     loop {
         print!("Paste the folder's path and press Enter, or just press Enter to quit: ");

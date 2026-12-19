@@ -1,13 +1,10 @@
-// @ts-check
-import { h, svg } from "./dom.js";
-import { bounds } from "./flow-model.js";
-import { relation } from "./flow-render.js";
-import { label } from "./names.js";
+import type { Layout } from "./flow-model.ts";
+import { h, svg } from "./dom.ts";
+import { bounds } from "./flow-model.ts";
+import { relation } from "./flow-render.ts";
+import { label } from "./names.ts";
 
-/** @typedef {import("./flow-model.js").Layout} Layout */
-
-/** @param {Layout} model */
-export function dot(model) {
+export function dot(model: Layout) {
   const lines = ["digraph callmap {", "  rankdir=LR;", "  node [shape=box];"];
   for (const { sym: s } of model.nodes.values()) {
     const text = label(s, true) + (s.path ? "\n" + s.path + ":" + (s.line ?? 1) : "");
@@ -20,8 +17,7 @@ export function dot(model) {
   return lines.join("\n") + "\n}\n";
 }
 
-/** @param {SVGElement} src @param {Layout} model */
-function snapshot(src, model) {
+function snapshot(src: SVGElement, model: Layout) {
   const b = bounds(model);
   const out = svg("svg", {
     width: b.width,
@@ -30,7 +26,7 @@ function snapshot(src, model) {
   });
   const bg = getComputedStyle(src.parentElement ?? src).backgroundColor;
   out.append(svg("rect", { x: b.left, y: b.top, width: b.width, height: b.height, fill: bg }));
-  const copy = /** @type {SVGElement} */ (src.cloneNode(true));
+  const copy = src.cloneNode(true) as SVGElement;
   const originals = src.querySelectorAll("*");
   copy.querySelectorAll("*").forEach((el, i) => {
     const style = getComputedStyle(originals[i]);
@@ -58,8 +54,7 @@ function snapshot(src, model) {
   return { blob: new Blob([xml], { type: "image/svg+xml;charset=utf-8" }), b };
 }
 
-/** @param {Blob} blob @param {string} name */
-export function download(blob, name) {
+export function download(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const a = h("a", { href: url, download: name });
   document.body.append(a);
@@ -68,8 +63,7 @@ export function download(blob, name) {
   setTimeout(() => URL.revokeObjectURL(url), 30000);
 }
 
-/** @param {SVGElement} src @param {Layout} model @param {string} name @param {string} format */
-export async function exportMap(src, model, name, format) {
+export async function exportMap(src: SVGElement, model: Layout, name: string, format: string) {
   const file = "callmap-" + name.replace(/[^\w-]/g, "_") + "." + format;
   if (format === "dot") return download(new Blob([dot(model)], { type: "text/plain" }), file);
   const { blob, b } = snapshot(src, model);
@@ -85,7 +79,7 @@ export async function exportMap(src, model, name, format) {
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("Canvas unavailable");
     ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    const png = await new Promise((resolve) => canvas.toBlob(resolve));
+    const png = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve));
     if (!png) throw new Error("PNG unavailable");
     download(png, file);
   } finally {

@@ -1,5 +1,3 @@
-//! Everything the UI asks the index for.
-
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -43,13 +41,10 @@ pub struct Item {
     pub sym: Sym,
     pub n: i64,
     pub roles: u16,
-    /// The pointer a call went through, for calls that are not direct.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub via: Option<Sym>,
-    /// Possible targets behind a pointer, or the fields of a struct that were touched.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<Item>,
-    /// Children left out to keep the graph readable.
     #[serde(skip_serializing_if = "is_zero")]
     pub more: usize,
 }
@@ -154,7 +149,6 @@ impl<'a> Query<'a> {
         Ok(out)
     }
 
-    /// (other end, roles, count) for every edge of `kind` touching `id`.
     fn edges(&self, id: i64, kind: EdgeKind, incoming: bool) -> Result<Vec<(i64, u16, i64)>> {
         let sql = if incoming {
             "SELECT src, roles, n FROM edges WHERE dst = ?1 AND kind = ?2"
@@ -236,10 +230,6 @@ impl<'a> Query<'a> {
         Ok(Group::new(key, title, items))
     }
 
-    /// What a macro's body names. Clang records nothing inside a definition,
-    /// only where it was expanded, so a wrapper like `#define kmalloc(...)
-    /// alloc_hooks(kmalloc_noprof(__VA_ARGS__))` would otherwise be a dead end.
-    /// The body is read back from disk and its identifiers matched by name.
     fn mentions(&self, mac: &Sym) -> Result<Group> {
         let (Some(file), Some(path), Some(line)) = (mac.file, &mac.path, mac.line) else {
             return Ok(Group::new("mentions", "Mentions", Vec::new()));
@@ -275,14 +265,11 @@ impl<'a> Query<'a> {
             let mut found = Vec::new();
             for row in rows {
                 let (id, flags, at) = row?;
-                // A static function elsewhere is not the one this macro can see.
                 if id != mac.id && (flags & flag::STATIC == 0 || at == Some(file)) {
                     found.push(id);
                 }
             }
             if found.len() > 1 {
-                // Same name in several places, often a userspace copy under
-                // tools/ or scripts/: keep the ones nearest to the macro.
                 let syms = self.syms(found.iter().copied())?;
                 let near = |id: &i64| {
                     let theirs = syms.get(id).and_then(|s| s.path.as_deref()).unwrap_or("");
@@ -368,8 +355,6 @@ impl<'a> Query<'a> {
         self.uses(id, n)
     }
 
-    /// What a function or global touches: struct fields grouped under their
-    /// struct, other globals, macros, enum constants grouped under the enum.
     fn uses(&self, id: i64, n: &mut Neighborhood) -> Result<()> {
         let mut records: BTreeMap<i64, Item> = BTreeMap::new();
         let mut globals = Vec::new();
@@ -419,8 +404,6 @@ impl<'a> Query<'a> {
         Ok(())
     }
 
-    /// One entry per type as people say it: `typedef struct client {...} client`
-    /// is just `client`.
     fn type_key(&self, id: i64) -> Result<i64> {
         let Some(s) = self.sym(id)? else {
             return Ok(id);
@@ -620,8 +603,6 @@ impl<'a> Query<'a> {
         Ok(())
     }
 
-    /// Where an edge happens in the source. `dst` may be a struct, in which
-    /// case uses of any of its fields count.
     pub fn sites(&self, src: i64, dst: i64, holds: bool, target: Option<i64>) -> Result<Vec<Site>> {
         let mut rows: Vec<(i64, i64, i64, i64, u16)> = Vec::new();
         if let Some(target) = target {
@@ -718,7 +699,6 @@ fn sort_items(items: &mut [Item]) {
     });
 }
 
-/// A path under the root as the page shows it, with `/` on every system.
 pub fn relative(root: &Path, path: &str) -> String {
     match Path::new(path).strip_prefix(root) {
         Ok(p) => p
@@ -730,9 +710,6 @@ pub fn relative(root: &Path, path: &str) -> String {
     }
 }
 
-/// The identifiers in the body of the `#define` on `line` (1-based), in the
-/// order they first appear, without the macro's own name, its parameters and
-/// anything inside comments or literals.
 fn macro_body_names(text: &[u8], line: usize, own: &str) -> Vec<String> {
     let mut start = 0;
     for _ in 1..line {
@@ -791,7 +768,6 @@ fn macro_body_names(text: &[u8], line: usize, own: &str) -> Vec<String> {
         }
     }
 
-    // `#`, `define`, the name, then a parameter list only if it touches the name.
     let Some(at) = words.iter().position(|&(_, w)| w == b"define") else {
         return Vec::new();
     };
@@ -893,7 +869,7 @@ mod tests {
 
     #[test]
     fn reads_names_out_of_a_macro_body() {
-        let src = b"int x;\n#define kmalloc(size, flags) \\\n\talloc_hooks(kmalloc_noprof(size, flags)) /* see slab.h */\nint y;\n";
+        let src = b"int x;\n#define kmalloc(size, flags) \\\n\talloc_hooks(kmalloc_noprof(size, flags)) /* k */\nint y;\n";
         assert_eq!(
             macro_body_names(src, 2, "kmalloc"),
             ["alloc_hooks", "kmalloc_noprof"]

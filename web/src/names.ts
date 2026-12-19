@@ -1,9 +1,5 @@
-// @ts-check
-
-/** @typedef {import("./api.js").Kind} Kind */
-
-/** @type {Record<Kind, string>} */
-const KIND = {
+import type { Kind } from "./api.ts";
+const KIND: Record<Kind, string> = {
   file: "file",
   function: "function",
   struct: "struct",
@@ -17,40 +13,19 @@ const KIND = {
   param: "parameter",
   local: "local variable",
 };
+export const kindName = (kind: Kind) => KIND[kind] ?? kind;
 
-/** @param {Kind} kind */
-export const kindName = (kind) => KIND[kind] ?? kind;
-
-/**
- * What to call a symbol on screen. Anonymous structs and enums have no name
- * of their own, and a field means little without its struct.
- * @param {{ name: string, kind: Kind, parent?: string }} s
- * @param {boolean} [qualified]
- */
-export function label(s, qualified = false) {
+export function label(s: { name: string; kind: Kind; parent?: string }, qualified: boolean = false) {
   if (!s.name) return `(anonymous ${kindName(s.kind)})`;
   if (qualified && s.parent && (s.kind === "field" || s.kind === "enumerator")) {
     return `${s.parent}.${s.name}`;
   }
   return s.name;
 }
+export const basename = (path: string | undefined) => (path ? path.slice(path.lastIndexOf("/") + 1) : "");
+const join = (type: string, name: string) => (type.endsWith("*") ? type + name : `${type} ${name}`);
 
-/** @param {string | undefined} path */
-export const basename = (path) => (path ? path.slice(path.lastIndexOf("/") + 1) : "");
-
-/**
- * @param {string} type
- * @param {string} name
- */
-const join = (type, name) => (type.endsWith("*") ? type + name : `${type} ${name}`);
-
-/**
- * Puts a name where C wants it: inside the parentheses of a pointer to a
- * function or array, before the brackets of an array, or after the type.
- * @param {string} type
- * @param {string} name
- */
-function declare(type, name) {
+function declare(type: string, name: string) {
   const paren = type.indexOf("(*");
   if (paren >= 0) {
     let j = paren + 1;
@@ -62,11 +37,7 @@ function declare(type, name) {
   return join(type, name);
 }
 
-/**
- * A declaration as it would be written: `int fileread(struct file *, uint64, int)`.
- * @param {{ name: string, kind: Kind, type?: string }} s
- */
-export function signature(s) {
+export function signature(s: { name: string; kind: Kind; type?: string }) {
   const t = s.type;
   if (!t) return "";
   switch (s.kind) {
@@ -88,8 +59,7 @@ export function signature(s) {
   }
 }
 
-/** @param {number} roles */
-export function access(roles) {
+export function access(roles: number) {
   const out = [];
   if (roles & 8) out.push("reads");
   if (roles & 16) out.push("writes");

@@ -72,12 +72,13 @@ available. The **Portable builds** workflow targets Windows x64, Linux
 x64 and macOS arm64. It also builds `callmap-demo.html`, an interactive
 example that runs offline. A version tag builds a draft for review.
 
-To build from source you need Rust 1.85 or newer and libclang 17 or newer.
+To build from source you need Rust 1.85+, Node.js 24 and libclang 17+.
+Node is only used while building the frontend.
 
 ```sh
 sudo apt install libclang-18-dev       # Debian, Ubuntu
 winget install LLVM.LLVM               # Windows
-cargo install --git https://github.com/mykvador/callmap
+cargo install --git https://github.com/mykvador/callmap --branch codex/callmap-navigation
 ```
 
 If libclang lives somewhere unusual, point `LIBCLANG_PATH` at the directory
@@ -177,7 +178,8 @@ call through `file->f_op->read` lists every function ever stored in the
 has at run time.
 
 The server is a small HTTP server inside the same binary, and the page is
-plain JavaScript modules with no build step, embedded at compile time.
+TypeScript modules in `web/src`. The build strips the types and embeds the
+resulting JavaScript and styles in the binary.
 
 ## Limits
 

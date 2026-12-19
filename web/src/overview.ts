@@ -1,12 +1,7 @@
-// @ts-check
-import { h } from "./dom.js";
-import { label } from "./names.js";
-
-/** @typedef {import("./api.js").Overview} Overview */
-/** @typedef {import("./api.js").Ranked} Ranked */
-
-/** Counts in the order people think about a C codebase, with their plurals. */
-const COUNTS = /** @type {const} */ ([
+import type { Overview, Ranked } from "./api.ts";
+import { h } from "./dom.ts";
+import { label } from "./names.ts";
+const COUNTS = [
   ["file", "files"],
   ["function", "functions"],
   ["struct", "structs"],
@@ -15,13 +10,9 @@ const COUNTS = /** @type {const} */ ([
   ["typedef", "typedefs"],
   ["global", "globals"],
   ["macro", "macros"],
-]);
+] as const;
 
-/**
- * @param {Overview} o
- * @param {(id: number) => void} go
- */
-export function overview(o, go) {
+export function overview(o: Overview, go: (id: number) => void) {
   const n = new Intl.NumberFormat("en");
   const counts = h("dl", { class: "counts" });
   for (const [kind, plural] of COUNTS) {
@@ -29,7 +20,6 @@ export function overview(o, go) {
     if (!value) continue;
     counts.append(h("div", null, h("dt", null, plural), h("dd", null, n.format(value))));
   }
-
   const warn =
     o.broken > 0
       ? h(
@@ -39,13 +29,7 @@ export function overview(o, go) {
           "A compile_commands.json from the real build fixes most of these.",
         )
       : null;
-
-  /**
-   * @param {string} title
-   * @param {Ranked[]} items
-   * @param {(r: Ranked) => string} meta
-   */
-  const list = (title, items, meta) =>
+  const list = (title: string, items: Ranked[], meta: (r: Ranked) => string) =>
     items.length
       ? h(
           "section",
@@ -73,7 +57,6 @@ export function overview(o, go) {
           ),
         )
       : null;
-
   return h(
     "div",
     { class: "overview" },
@@ -81,9 +64,24 @@ export function overview(o, go) {
     h("h1", null, o.name ?? o.root),
     h("p", { class: "root" }, o.root),
     counts,
-    h("button", { class: "route-banner", onclick: () => document.getElementById("trace")?.click() },
-      h("span", null, h("b", null, "Trace a call path"), h("small", null, "Follow the shortest route between two functions.")),
-      h("span", {class:"mini-route", "aria-hidden":"true"}, h("b", null, "A"), h("i"), h("i"), h("b", null, "B"))),
+    h(
+      "button",
+      { class: "route-banner", onclick: () => document.getElementById("trace")?.click() },
+      h(
+        "span",
+        null,
+        h("b", null, "Trace a call path"),
+        h("small", null, "Follow the shortest route between two functions."),
+      ),
+      h(
+        "span",
+        { class: "mini-route", "aria-hidden": "true" },
+        h("b", null, "A"),
+        h("i"),
+        h("i"),
+        h("b", null, "B"),
+      ),
+    ),
     warn,
     h(
       "div",

@@ -1,28 +1,22 @@
-// @ts-check
-import * as api from "./api.js";
-import { h } from "./dom.js";
-import { kindName, label } from "./names.js";
+import * as api from "./api.ts";
+import { h } from "./dom.ts";
+import { kindName, label } from "./names.ts";
 
-/**
- * @param {HTMLInputElement} input
- * @param {HTMLUListElement} list
- * @param {(id: number, hit: api.Hit) => void} go
- * @param {boolean} [functions]
- */
-export function search(input, list, go, functions = false) {
-  /** @type {api.Hit[]} */
-  let hits = [];
+export function search(
+  input: HTMLInputElement,
+  list: HTMLUListElement,
+  go: (id: number, hit: api.Hit) => void,
+  functions: boolean = false,
+) {
+  let hits: api.Hit[] = [];
   let selected = 0;
-  // Answers can arrive out of order; only the newest question counts.
   let asked = 0;
-
   const close = () => {
     list.hidden = true;
     input.setAttribute("aria-expanded", "false");
     input.removeAttribute("aria-activedescendant");
   };
-
-  const pick = (/** @type {number} */ i) => {
+  const pick = (i: number) => {
     const hit = hits[i];
     if (!hit) return;
     input.value = "";
@@ -31,8 +25,7 @@ export function search(input, list, go, functions = false) {
     input.blur();
     go(hit.id, hit);
   };
-
-  const select = (/** @type {number} */ i) => {
+  const select = (i: number) => {
     selected = Math.max(0, Math.min(hits.length - 1, i));
     for (const [j, li] of [...list.children].entries()) {
       li.setAttribute("aria-selected", String(j === selected));
@@ -42,8 +35,7 @@ export function search(input, list, go, functions = false) {
       }
     }
   };
-
-  const show = (/** @type {string} */ q) => {
+  const show = (q: string) => {
     list.replaceChildren();
     if (!hits.length) {
       list.append(h("li", { class: "empty", role: "option", "aria-disabled": "true" }, `Nothing called ${q}`));
@@ -57,7 +49,7 @@ export function search(input, list, go, functions = false) {
           {
             id: `${input.id}-hit-${i}`,
             role: "option",
-            onmousedown: (/** @type {MouseEvent} */ e) => e.preventDefault(),
+            onmousedown: (e: MouseEvent) => e.preventDefault(),
             onclick: () => pick(i),
             onmousemove: () => selected !== i && select(i),
           },
@@ -71,7 +63,6 @@ export function search(input, list, go, functions = false) {
     input.setAttribute("aria-expanded", "true");
     select(0);
   };
-
   input.addEventListener("input", async () => {
     const q = input.value.trim();
     const n = ++asked;
@@ -83,7 +74,7 @@ export function search(input, list, go, functions = false) {
       return;
     }
     try {
-      const found = await api.search(q,functions ? "function" : "");
+      const found = await api.search(q, functions ? "function" : "");
       if (n !== asked) return;
       hits = functions ? found.filter((hit) => hit.kind === "function") : found;
       show(q);
@@ -91,7 +82,6 @@ export function search(input, list, go, functions = false) {
       if (n === asked) close();
     }
   });
-
   input.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       if (list.hidden) return;
@@ -108,7 +98,6 @@ export function search(input, list, go, functions = false) {
       }
     }
   });
-
   input.addEventListener("blur", close);
   input.addEventListener("focus", () => {
     if (hits.length) {
@@ -116,11 +105,10 @@ export function search(input, list, go, functions = false) {
       input.setAttribute("aria-expanded", "true");
     }
   });
-
   if (functions) return;
   document.addEventListener("keydown", (e) => {
     if (e.key !== "/" || e.ctrlKey || e.metaKey || e.altKey) return;
-    const t = /** @type {HTMLElement} */ (e.target);
+    const t = e.target as HTMLElement;
     if (t.closest("input, textarea, [contenteditable]")) return;
     e.preventDefault();
     input.focus();
@@ -128,12 +116,7 @@ export function search(input, list, go, functions = false) {
   });
 }
 
-/**
- * The name with the typed part marked.
- * @param {string} name
- * @param {string} q
- */
-function emphasise(name, q) {
+function emphasise(name: string, q: string) {
   const at = name.toLowerCase().indexOf(q.toLowerCase());
   if (at < 0) return [name];
   return [name.slice(0, at), h("mark", null, name.slice(at, at + q.length)), name.slice(at + q.length)];

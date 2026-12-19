@@ -1,25 +1,26 @@
-// @ts-check
-import * as api from "./api.js";
-import { CodeView } from "./code.js";
-import { h } from "./dom.js";
-import { Files } from "./files.js";
-import { Graph } from "./graph.js";
-import { Canvas, initial } from "./canvas.js";
-import { tool, icon } from "./icons.js";
-import { access, kindName, label } from "./names.js";
-import { overview } from "./overview.js";
-import { impactView } from "./impact.js";
-import { pathView } from "./path.js";
-import { search } from "./search.js";
+import type { Kind, Sym } from "./api.ts";
+import type { Scene } from "./canvas.ts";
+import type { Actions, Edge } from "./graph.ts";
+import * as api from "./api.ts";
+import { CodeView } from "./code.ts";
+import { h } from "./dom.ts";
+import { Files } from "./files.ts";
+import { Graph } from "./graph.ts";
+import { Canvas, initial } from "./canvas.ts";
+import { tool, icon } from "./icons.ts";
+import { access, kindName, label } from "./names.ts";
+import { overview } from "./overview.ts";
+import { impactView } from "./impact.ts";
+import { pathView } from "./path.ts";
+import { search } from "./search.ts";
 
-/**
- * @typedef {import("./api.js").Sym} Sym
- * @typedef {{ id: number, name: string | null, kind: import("./api.js").Kind, parent?: string }} Step
- *   name is null until the symbol has been loaded once
- */
-
-const $ = (/** @type {string} */ id) => /** @type {HTMLElement} */ (document.getElementById(id));
-
+export type Step = {
+  id: number;
+  name: string | null;
+  kind: Kind;
+  parent?: string;
+};
+const $ = (id: string) => document.getElementById(id) as HTMLElement;
 const ui = {
   project: $("project"),
   trail: $("trail"),
@@ -27,100 +28,96 @@ const ui = {
   panes: $("panes"),
   map: $("map"),
   split: $("split"),
-  path: /** @type {HTMLButtonElement} */ ($("path")),
+  path: $("path") as HTMLButtonElement,
   stale: $("stale"),
   sites: $("sites"),
   lines: $("lines"),
   files: $("files"),
-  paneTabs: /** @type {HTMLElement} */ (document.querySelector(".panetabs")),
+  paneTabs: document.querySelector(".panetabs") as HTMLElement,
 };
-
 const narrow = matchMedia("(max-width: 699px)");
 const stacked = matchMedia("(max-width: 1023px)");
-
 const state = {
-  /** @type {Step[]} */
-  trail: [],
+  trail: [] as Step[],
   at: -1,
-  /** @type {Sym | null} */
-  symbol: null,
-  /** @type {api.FileView | null} */
-  file: null,
+  symbol: null as Sym | null,
+  file: null as api.FileView | null,
   projectName: "",
-  /** Bumped on every navigation so late answers for an old one are dropped. */
   epoch: 0,
 };
-
 let fileRequest = 0;
 const code = new CodeView(ui.lines, (id) => go(id));
 const files = new Files(ui.files, (entry) => {
   go(entry[1]);
   showSource("code");
 });
-/** @type {import("./graph.js").Actions} */
-const actions = {
+const actions: Actions = {
   go: (id) => go(id),
   open: (sym) => {
-    if (sym.file != null) openFile(sym.file, sym.kind === "file" ? 0 : sym.line ?? 0, sym.id);
+    if (sym.file != null) openFile(sym.file, sym.kind === "file" ? 0 : (sym.line ?? 0), sym.id);
     showSource("code");
   },
   sites: (edge, from, to, node) => showSites(edge, from, to, node),
 };
 const graph = new Graph(ui.map, actions);
-/** @type {Canvas | undefined} */
-let canvas;
-/** @type {Map<number,import("./canvas.js").Scene>} */
-const scenes=new Map();
-/** @type {boolean|undefined} */
-let preferDetails;
+let canvas: Canvas | undefined;
+const scenes: Map<number, Scene> = new Map();
+let preferDetails: boolean | undefined;
 
 function leaveMap() {
   canvas?.close();
-  canvas=undefined;
+  canvas = undefined;
   graph.resize.disconnect();
   ui.map.classList.remove("mapping");
 }
 
-/** @param {api.Neighborhood} n @param {boolean} [details] */
-function drawSymbol(n,details=preferDetails ?? (n.symbol.kind==="file")) {
+function drawSymbol(n: api.Neighborhood, details: boolean = preferDetails ?? n.symbol.kind === "file") {
   leaveMap();
-  const s=n.symbol;
-  const bar=h("div",{class:"map-bar"});
-  const tabs=h("div",{class:"view-switch"});
-  for(const mode of [false,true]) {
-    const title=mode ? "Details" : "Graph";
-    const button=tool(mode ? "list" : "graph",title,()=>{
-      preferDetails=mode;
-      hideSites();
-      drawSymbol(n,mode);
-    },title);
-    button.setAttribute("aria-pressed",String(details===mode));
+  const s = n.symbol;
+  const bar = h("div", { class: "map-bar" });
+  const tabs = h("div", { class: "view-switch" });
+  for (const mode of [false, true]) {
+    const title = mode ? "Details" : "Graph";
+    const button = tool(
+      mode ? "list" : "graph",
+      title,
+      () => {
+        preferDetails = mode;
+        hideSites();
+        drawSymbol(n, mode);
+      },
+      title,
+    );
+    button.setAttribute("aria-pressed", String(details === mode));
     tabs.append(button);
   }
   bar.append(tabs);
-  if(["function","field","global"].includes(s.kind)) {
-    const impact=tool("impact","Impact",()=>location.hash="#/impact/"+s.id+"/3/0","Impact");
+  if (["function", "field", "global"].includes(s.kind)) {
+    const impact = tool("impact", "Impact", () => (location.hash = "#/impact/" + s.id + "/3/0"), "Impact");
     impact.classList.add("map-impact");
     bar.append(impact);
   }
-  bar.append(h("span",{class:"bar-gap"}));
-  ui.map.scrollTop=0;
-  ui.map.scrollLeft=0;
-  if(details) {
+  bar.append(h("span", { class: "bar-gap" }));
+  ui.map.scrollTop = 0;
+  ui.map.scrollLeft = 0;
+  if (details) {
     graph.show(n);
     ui.map.prepend(bar);
   } else {
-    const scene=scenes.get(s.id) ?? initial(s.id);
+    const scene = scenes.get(s.id) ?? initial(s.id);
     scenes.delete(s.id);
-    scenes.set(s.id,scene);
-    if (scenes.size>60) scenes.delete(scenes.keys().next().value ?? -1);
-    canvas=new Canvas(n,actions,scene);
+    scenes.set(s.id, scene);
+    if (scenes.size > 60) scenes.delete(scenes.keys().next().value ?? -1);
+    canvas = new Canvas(n, actions, scene);
     ui.map.classList.add("mapping");
-    ui.map.replaceChildren(bar,canvas.panel);
+    ui.map.replaceChildren(bar, canvas.panel);
     canvas.restore().catch(failed);
-    bar.append(tool("reset","Reset layout",()=>canvas?.reset()),canvas.download);
+    bar.append(
+      tool("reset", "Reset layout", () => canvas?.reset()),
+      canvas.download,
+    );
   }
-  const wide=tool("expand","Expand map",()=>{
+  const wide = tool("expand", "Expand map", () => {
     ui.panes.classList.toggle("wide");
     syncWide();
   });
@@ -130,25 +127,17 @@ function drawSymbol(n,details=preferDetails ?? (n.symbol.kind==="file")) {
 }
 
 function syncWide() {
-  const button=ui.map.querySelector(".wide-toggle");
-  const wide=ui.panes.classList.contains("wide");
-  if(!button)return;
-  const title=wide ? "Show source pane" : "Expand map";
-  button.setAttribute("title",title);
-  button.setAttribute("aria-label",title);
+  const button = ui.map.querySelector(".wide-toggle");
+  const wide = ui.panes.classList.contains("wide");
+  if (!button) return;
+  const title = wide ? "Show source pane" : "Expand map";
+  button.setAttribute("title", title);
+  button.setAttribute("aria-label", title);
   button.replaceChildren(icon(wide ? "shrink" : "expand"));
 }
+search($("q") as HTMLInputElement, $("results") as HTMLUListElement, (id) => go(id));
 
-search(
-  /** @type {HTMLInputElement} */ ($("q")),
-  /** @type {HTMLUListElement} */ ($("results")),
-  (id) => go(id),
-);
-
-// Navigation
-
-/** @param {number} id */
-function go(id) {
+function go(id: number) {
   if (state.symbol?.id === id) {
     if (state.symbol.file != null) openFile(state.symbol.file, state.symbol.line ?? 0, id);
     return;
@@ -162,15 +151,13 @@ function go(id) {
   route();
 }
 
-/** @param {number} j */
-function jump(j) {
+function jump(j: number) {
   if (j === state.at && state.symbol) return;
   state.at = j;
   history.pushState({ at: j }, "", `#/s/${state.trail[j].id}`);
   saveTrail();
   route();
 }
-
 addEventListener("popstate", (e) => {
   const id = hashSymbol();
   const at = e.state?.at;
@@ -185,6 +172,7 @@ addEventListener("popstate", (e) => {
       state.at = state.trail.length - 1;
     }
   }
+
   saveTrail();
   route();
 });
@@ -196,24 +184,25 @@ function hashSymbol() {
 
 function route() {
   leaveMap();
-  if(hashSymbol()==null) ui.panes.classList.remove("wide");
-  ui.panes.dataset.show="map";
+  if (hashSymbol() == null) ui.panes.classList.remove("wide");
+  ui.panes.dataset.show = "map";
   syncTabs();
-  const impact=/^#\/impact\/(\d+)\/(\d+)\/([01])$/.exec(location.hash);
+  const impact = /^#\/impact\/(\d+)\/(\d+)\/([01])$/.exec(location.hash);
   if (impact) {
-    const epoch=++state.epoch;
-    state.symbol=null;
+    const epoch = ++state.epoch;
+    state.symbol = null;
     hideSites();
     renderTrail();
-    document.title="Impact · callmap";
-    ui.map.replaceChildren(impactView(Number(impact[1]),Number(impact[2]),impact[3]==="1",go,
-      (sym)=>{
-        if(sym.file==null || state.epoch!==epoch)return;
+    document.title = "Impact · callmap";
+    ui.map.replaceChildren(
+      impactView(Number(impact[1]), Number(impact[2]), impact[3] === "1", go, (sym) => {
+        if (sym.file == null || state.epoch !== epoch) return;
         showSource("code");
-        openFile(sym.file,sym.line??0,sym.id).catch(failed);
-      }));
-    ui.map.scrollTop=0;
-    if(!state.file)showPane("files");
+        openFile(sym.file, sym.line ?? 0, sym.id).catch(failed);
+      }),
+    );
+    ui.map.scrollTop = 0;
+    if (!state.file) showPane("files");
     return;
   }
   const path = /^#\/path(?:\/(\d+)(?:\/(\d+)\/(0|1))?)?$/.exec(location.hash.split("?")[0]);
@@ -223,12 +212,13 @@ function route() {
     hideSites();
     renderTrail();
     document.title = "Call path · callmap";
-    ui.map.replaceChildren(pathView(Number(path[1]), Number(path[2]), path[3] === "1", go,
-      async (hop) => {
+    ui.map.replaceChildren(
+      pathView(Number(path[1]), Number(path[2]), path[3] === "1", go, async (hop) => {
         if (state.epoch !== epoch || hop.file == null) return;
         await openFile(hop.file, hop.line ?? 0, hop.sym.id);
         showSource("code");
-      }));
+      }),
+    );
     ui.map.scrollTop = 0;
     if (!state.file) showPane("files");
     return;
@@ -241,9 +231,7 @@ function route() {
 function saveTrail() {
   try {
     sessionStorage.setItem("callmap.trail", JSON.stringify({ trail: state.trail, at: state.at }));
-  } catch {
-    // Private windows may refuse storage; the trail then lasts until reload.
-  }
+  } catch {}
 }
 
 function loadTrail() {
@@ -264,8 +252,6 @@ function loadTrail() {
   history.replaceState({ at: state.at }, "");
 }
 
-// Views
-
 async function showOverview() {
   const epoch = ++state.epoch;
   state.symbol = null;
@@ -283,8 +269,7 @@ async function showOverview() {
   if (!state.file) showPane("files");
 }
 
-/** @param {number} id */
-async function showSymbol(id) {
+async function showSymbol(id: number) {
   const epoch = ++state.epoch;
   try {
     const n = await api.symbol(id);
@@ -299,7 +284,7 @@ async function showSymbol(id) {
     drawSymbol(n);
     document.title = `${label(s, true)} - ${state.projectName || "callmap"}`;
     if (s.file != null) {
-      await openFile(s.file, s.kind === "file" ? 0 : s.line ?? 0, id);
+      await openFile(s.file, s.kind === "file" ? 0 : (s.line ?? 0), id);
       if (!narrow.matches) showPane("code");
     } else {
       code.setFocus(id);
@@ -309,12 +294,7 @@ async function showSymbol(id) {
   }
 }
 
-/**
- * @param {number} fileId
- * @param {number} line
- * @param {number} focus
- */
-async function openFile(fileId, line, focus) {
+async function openFile(fileId: number, line: number, focus: number) {
   const epoch = state.epoch;
   const request = ++fileRequest;
   const f = await api.file(fileId);
@@ -328,8 +308,7 @@ async function openFile(fileId, line, focus) {
   files.select(f.id, f.path);
 }
 
-/** @param {unknown} e */
-function failed(e) {
+function failed(e: unknown) {
   const text =
     e instanceof api.NotFound
       ? "This symbol is not in the index any more. It may have been renamed or removed since the last run."
@@ -340,7 +319,13 @@ function failed(e) {
 function renderTrail() {
   ui.trail.replaceChildren();
   if (state.trail.length === 0) {
-    ui.trail.append(h("span", { class: "hint" }, "Every symbol you open is added here, so you can step back along the way you came."));
+    ui.trail.append(
+      h(
+        "span",
+        { class: "hint" },
+        "Every symbol you open is added here, so you can step back along the way you came.",
+      ),
+    );
     return;
   }
   state.trail.forEach((step, j) => {
@@ -362,35 +347,25 @@ function renderTrail() {
   current?.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 
-// Where an edge happens
-
-/**
- * @param {import("./graph.js").Edge} edge
- * @param {Sym} from
- * @param {Sym} to
- * @param {HTMLElement} node
- */
-async function showSites(edge, from, to, node) {
+async function showSites(edge: Edge, from: Sym, to: Sym, node: HTMLElement) {
   graph.light(node);
-  const request=++siteRequest;
+  const request = ++siteRequest;
   const epoch = state.epoch;
   let list;
   try {
-    list = await api.sites(edge.src, edge.dst, edge.holds,edge.target);
+    list = await api.sites(edge.src, edge.dst, edge.holds, edge.target);
   } catch (e) {
     failed(e);
     return;
   }
-  if (epoch !== state.epoch || request!==siteRequest) return;
+  if (epoch !== state.epoch || request !== siteRequest) return;
   showSource("code");
-
   const close = h("button", { onclick: () => hideSites() }, "Close");
   const what = edge.holds
     ? [h("b", null, label(to, true)), " stored in ", h("b", null, label(from, true))]
     : [h("b", null, label(from, true)), " to ", h("b", null, label(to, true))];
   const count = list.length === 1 ? "1 place" : `${list.length} places`;
   const header = h("header", null, h("p", null, what, `, ${count}`), close);
-
   if (list.length === 0) {
     const why = edge.holds
       ? "No assignment writes it there directly. It arrives through another pointer or parameter."
@@ -399,10 +374,8 @@ async function showSites(edge, from, to, node) {
     ui.sites.hidden = false;
     return;
   }
-
   const ol = h("ol");
-  /** @param {number} i */
-  const open = async (i) => {
+  const open = async (i: number) => {
     const site = list[i];
     for (const [j, b] of [...ol.querySelectorAll("button")].entries()) {
       b.setAttribute("aria-current", String(j === i));
@@ -433,8 +406,8 @@ async function showSites(edge, from, to, node) {
   showPane("code");
   open(0);
 }
+let siteRequest = 0;
 
-let siteRequest=0;
 function hideSites() {
   siteRequest++;
   ui.sites.hidden = true;
@@ -442,20 +415,17 @@ function hideSites() {
   graph.light(null);
 }
 
-// Layout
-
-/** @param {"code" | "files"} pane */
-function showPane(pane) {
+function showPane(pane: "code" | "files") {
   ui.lines.hidden = pane !== "code";
   ui.files.hidden = pane !== "files";
   for (const b of ui.paneTabs.querySelectorAll("button")) {
     b.setAttribute("aria-selected", String(b.dataset.pane === pane));
   }
+
   syncTabs();
 }
 
-/** On a phone, switches from the map to the source. @param {"code" | "files"} pane */
-function showSource(pane) {
+function showSource(pane: "code" | "files") {
   ui.panes.classList.remove("wide");
   syncWide();
   showPane(pane);
@@ -471,26 +441,23 @@ function syncTabs() {
     b.setAttribute("aria-selected", String(b.dataset.show === view));
   }
 }
-
 ui.paneTabs.addEventListener("click", (e) => {
-  const b = /** @type {HTMLElement} */ (e.target).closest("button");
-  if (b?.dataset.pane) showPane(/** @type {"code" | "files"} */ (b.dataset.pane));
+  const b = (e.target as HTMLElement).closest("button");
+  if (b?.dataset.pane) showPane(b.dataset.pane as "code" | "files");
 });
-
 ui.tabs.addEventListener("click", (e) => {
-  const b = /** @type {HTMLElement} */ (e.target).closest("button");
+  const b = (e.target as HTMLElement).closest("button");
   const view = b?.dataset.show;
   if (!view) return;
   if (view === "map") ui.panes.dataset.show = "map";
   else {
     ui.panes.dataset.show = "code";
-    showPane(/** @type {"code" | "files"} */ (view));
+    showPane(view as "code" | "files");
   }
+
   syncTabs();
 });
-
 ui.path.addEventListener("click", () => showSource("files"));
-
 splitter();
 
 function splitter() {
@@ -502,8 +469,7 @@ function splitter() {
     ui.panes.style.removeProperty("--code-height");
     if (saved) ui.panes.style.setProperty(prop(), `${saved}px`);
   };
-  /** @param {number} px */
-  const set = (px) => {
+  const set = (px: number) => {
     const r = ui.panes.getBoundingClientRect();
     const total = stacked.matches ? r.height : r.width;
     const size = Math.round(Math.max(160, Math.min(total - 240, px)));
@@ -511,13 +477,12 @@ function splitter() {
     localStorage.setItem(key(), String(size));
   };
   const current = () => {
-    const c = /** @type {HTMLElement} */ (ui.panes.querySelector(".code")).getBoundingClientRect();
+    const c = (ui.panes.querySelector(".code") as HTMLElement).getBoundingClientRect();
     return stacked.matches ? c.height : c.width;
   };
-
   ui.split.addEventListener("pointerdown", (e) => {
     ui.split.setPointerCapture(e.pointerId);
-    const move = (/** @type {PointerEvent} */ m) => {
+    const move = (m: PointerEvent) => {
       const r = ui.panes.getBoundingClientRect();
       set(stacked.matches ? r.bottom - m.clientY : r.right - m.clientX);
     };
@@ -544,8 +509,6 @@ function splitter() {
   apply();
 }
 
-// Start
-
 async function start() {
   loadTrail();
   route();
@@ -560,17 +523,16 @@ async function start() {
     failed(e);
   }
 }
-
 const menu = $("menu");
 const trigger = $("menu-toggle");
-/** @param {boolean} open */
-function menuOpen(open) {
+
+function menuOpen(open: boolean) {
   menu.hidden = !open;
   trigger.setAttribute("aria-expanded", String(open));
 }
 trigger.onclick = () => menuOpen(!!menu.hidden);
 document.addEventListener("click", (event) => {
-  if (!trigger.contains(/** @type {Node} */ (event.target))) menuOpen(false);
+  if (!trigger.contains(event.target as Node)) menuOpen(false);
 });
 $("trace").onclick = () => {
   ui.panes.dataset.show = "map";
@@ -587,11 +549,24 @@ $("clear").onclick = () => {
   renderTrail();
 };
 document.addEventListener("keydown", (event) => {
-  if (event.key === "Escape" && ui.panes.classList.contains("wide")) {ui.panes.classList.remove("wide");syncWide();}
-  if (event.key === "Escape" && !menu.hidden) {menuOpen(false); trigger.focus();}
-  if (event.key.toLowerCase() === "p" && !event.metaKey && !event.altKey && !event.ctrlKey &&
-    !(event.target instanceof HTMLInputElement)) $("trace").click();
+  if (event.key === "Escape" && ui.panes.classList.contains("wide")) {
+    ui.panes.classList.remove("wide");
+    syncWide();
+  }
+  if (event.key === "Escape" && !menu.hidden) {
+    menuOpen(false);
+    trigger.focus();
+  }
+  if (
+    event.key.toLowerCase() === "p" &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.ctrlKey &&
+    !(event.target instanceof HTMLInputElement)
+  )
+    $("trace").click();
 });
+
 function preferences() {
   const root = document.documentElement;
   const theme = localStorage.getItem("callmap.theme") ?? "system";
@@ -618,13 +593,17 @@ async function watch() {
   const poll = async () => {
     try {
       const next = await api.revision();
-      if (initial !== next) { location.reload(); return; }
+      if (initial !== next) {
+        location.reload();
+        return;
+      }
       $("watch-status").textContent = "Watching files";
-    } catch { $("watch-status").textContent = "Reconnecting…"; }
+    } catch {
+      $("watch-status").textContent = "Reconnecting…";
+    }
     setTimeout(poll, document.hidden ? 4000 : 500);
   };
   await poll();
 }
-
 start();
 watch().catch(() => {});

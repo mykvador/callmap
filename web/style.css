@@ -174,7 +174,6 @@ button {
   display: none !important;
 }
 
-/* Frame */
 
 .app {
   display: grid;
@@ -284,7 +283,6 @@ button {
   display: none;
 }
 
-/* Search */
 
 .search {
   position: relative;
@@ -399,7 +397,6 @@ button {
   cursor: default;
 }
 
-/* Kinds */
 
 .k-function { --k: var(--k-function); }
 .k-struct, .k-union, .k-enum, .k-typedef { --k: var(--k-type); }
@@ -409,7 +406,6 @@ button {
 .k-file { --k: var(--k-file); }
 .k-param, .k-local { --k: var(--k-local); }
 
-/* Map */
 
 .map {
   position: relative;
@@ -723,7 +719,6 @@ button.count:hover {
   text-align: center;
 }
 
-/* Overview */
 
 .overview {
   max-width: 880px;
@@ -800,7 +795,6 @@ button.count:hover {
   max-width: 64ch;
 }
 
-/* Code pane */
 
 .code {
   display: flex;
@@ -1045,7 +1039,6 @@ button.count:hover {
   font-size: 13px;
 }
 
-/* Files */
 
 .files {
   overflow: auto;
@@ -1098,7 +1091,6 @@ button.count:hover {
   color: var(--ink-2);
 }
 
-/* Narrower screens: map above code, then one pane at a time. */
 
 @media (max-width: 1023px) {
   .panes {
@@ -1220,7 +1212,6 @@ button.count:hover {
   }
 }
 
-/* Workspace */
 :root {
   --accent: light-dark(#116764, #68ddd0);
   --contrast: light-dark(#fff,#102825);
@@ -1361,7 +1352,6 @@ button:disabled {cursor:default}
 .via button:hover {border-color:var(--accent)}
 .via button span {color:var(--ink-2)}
 
-/* paths and change impact */
 .route-tabs,.exclusions,.inspect-actions {display:flex;flex-wrap:wrap;gap:6px}
 .inspect-actions {margin-top:12px}
 .route-tabs:not(:empty),.exclusions:not(:empty) {margin:18px 0}

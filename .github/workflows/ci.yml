@@ -12,6 +12,9 @@ jobs:
       LIBCLANG_PATH: /usr/lib/llvm-18/lib
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - run: sudo apt-get update && sudo apt-get install -y libclang-18-dev
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -20,9 +23,6 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
       - run: npm ci && npm run check && npm test
 
   windows:
@@ -31,6 +31,9 @@ jobs:
       LIBCLANG_PATH: C:\Program Files\LLVM\bin
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test

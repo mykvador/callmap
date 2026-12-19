@@ -1,23 +1,23 @@
-// @ts-check
-import * as api from "./api.js";
-import { h, svg } from "./dom.js";
-import { tool } from "./icons.js";
-import { label } from "./names.js";
-import { batch, layout } from "./flow-model.js";
-import { card, wire, arrows, positionWires, relation } from "./flow-render.js";
-import { exportMap } from "./flow-export.js";
-import { Viewport } from "./viewport.js";
+import type { Expansion, Link, Point, Relation, Vertex } from "./flow-model.ts";
+import type { Actions } from "./graph.ts";
+import type { Camera } from "./viewport.ts";
+import * as api from "./api.ts";
+import { h, svg } from "./dom.ts";
+import { tool } from "./icons.ts";
+import { label } from "./names.ts";
+import { batch, layout } from "./flow-model.ts";
+import { card, wire, arrows, positionWires, relation } from "./flow-render.ts";
+import { exportMap } from "./flow-export.ts";
+import { Viewport } from "./viewport.ts";
 
-/**
- * @typedef {import("./flow-model.js").Relation} Relation
- * @typedef {import("./flow-model.js").Point} Point
- * @typedef {import("./flow-model.js").Expansion} Expansion
- * @typedef {import("./api.js").Sym} Sym
- * @typedef {{expanded:Expansion,moved:Map<number,Point>,visible:Set<Relation>,camera?:import("./viewport.js").Camera}} Scene
- */
+export type Scene = {
+  expanded: Expansion;
+  moved: Map<number, Point>;
+  visible: Set<Relation>;
+  camera?: Camera;
+};
 
-/** @param {number} id @returns {Scene} */
-export function initial(id) {
+export function initial(id: number): Scene {
   return {
     expanded: new Map([[id, [batch, batch]]]),
     moved: new Map(),
@@ -26,19 +26,35 @@ export function initial(id) {
 }
 
 export class Canvas {
-  /**
-   * @param {api.Neighborhood} data
-   * @param {import("./graph.js").Actions} actions
-   * @param {Scene} state
-   */
-  constructor(data, actions, state) {
+  root: api.Sym;
+  actions: Actions;
+  state: Scene;
+  known: Map<number, api.Neighborhood>;
+  paths: Map<string, SVGElement>;
+  cards: Map<number, SVGElement>;
+  panel: HTMLDivElement;
+  world: SVGElement;
+  scene: SVGElement;
+  viewport: Viewport;
+  status: HTMLSpanElement;
+  note: HTMLSpanElement;
+  popup: HTMLDivElement;
+  legend: HTMLDivElement;
+  controller: AbortController;
+  portrait: MediaQueryList;
+  model: {
+    nodes: Map<number, Vertex>;
+    links: Map<string, Link>;
+  };
+  download: HTMLButtonElement;
+  dismiss: number | undefined;
+
+  constructor(data: api.Neighborhood, actions: Actions, state: Scene) {
     this.root = data.symbol;
     this.actions = actions;
     this.state = state;
     this.known = new Map([[this.root.id, data]]);
-    /** @type {Map<string,SVGElement>} */
     this.paths = new Map();
-    /** @type {Map<number,SVGElement>} */
     this.cards = new Map();
     this.panel = h("div", { class: "flow" });
     this.world = svg("g", { class: "world" });
@@ -108,7 +124,7 @@ export class Canvas {
     document.addEventListener(
       "pointerdown",
       (e) => {
-        if (!this.popup.contains(/** @type {Node} */ (e.target))) this.popup.hidden = true;
+        if (!this.popup.contains(e.target as Node)) this.popup.hidden = true;
       },
       opts,
     );
@@ -191,11 +207,11 @@ export class Canvas {
       this.cards.set(id, el);
     }
     this.legend.replaceChildren();
-    for (const [key, label] of /** @type {const} */ ([
+    for (const [key, label] of [
       ["call", "Calls"],
       ["via", "Pointers"],
       ["data", "Data"],
-    ])) {
+    ] as const) {
       const active = this.state.visible.has(key);
       this.legend.append(
         h(
@@ -230,8 +246,7 @@ export class Canvas {
     this.viewport.update(this.model);
   }
 
-  /** @param {number} id @param {number} x @param {number} y */
-  move(id, x, y) {
+  move(id: number, x: number, y: number) {
     const node = this.model.nodes.get(id);
     if (!node) return;
     node.x += x;
@@ -249,16 +264,14 @@ export class Canvas {
     this.render();
   }
 
-  /** @param {string} message */
-  notify(message) {
+  notify(message: string) {
     this.note.hidden = false;
     this.note.textContent = message;
     clearTimeout(this.dismiss);
     this.dismiss = window.setTimeout(() => (this.note.hidden = true), 2800);
   }
 
-  /** @param {EventTarget|null} target */
-  highlight(target) {
+  highlight(target: EventTarget | null) {
     const el = target instanceof Element ? target : null;
     const id = Number(el?.closest(".vertex")?.getAttribute("data-id"));
     const key = el?.closest(".arc")?.getAttribute("data-key");
@@ -288,8 +301,7 @@ export class Canvas {
     }
   }
 
-  /** @param {MouseEvent|KeyboardEvent} e */
-  pick(e) {
+  pick(e: MouseEvent | KeyboardEvent) {
     if (!(e.target instanceof Element)) return;
     const key = e.target.closest(".arc")?.getAttribute("data-key");
     if (key) {
@@ -316,8 +328,7 @@ export class Canvas {
     else this.actions.go(id);
   }
 
-  /** @param {number} id @param {number} side @param {boolean} keyboard */
-  async expand(id, side, keyboard) {
+  async expand(id: number, side: number, keyboard: boolean) {
     const node = this.model.nodes.get(id);
     if (!node) return;
     if (!this.known.has(id)) {
@@ -334,7 +345,7 @@ export class Canvas {
       }
       if (this.controller.signal.aborted || !this.model.nodes.has(id)) return;
     }
-    const sides = this.state.expanded.get(id) ?? /** @type {[number,number]} */ ([0, 0]);
+    const sides = this.state.expanded.get(id) ?? ([0, 0] as [number, number]);
     const count = side ? node.outgoing : node.incoming;
     sides[side] = sides[side] && sides[side] >= count ? 0 : sides[side] + batch;
     this.state.expanded.set(id, sides);
@@ -350,8 +361,7 @@ export class Canvas {
         ?.focus({ preventScroll: true });
   }
 
-  /** @param {number} x @param {number} y @param {HTMLElement[]} items */
-  showPopup(x, y, items) {
+  showPopup(x: number, y: number, items: HTMLElement[]) {
     this.popup.replaceChildren(...items);
     this.popup.hidden = false;
     this.popup.onclick = () => (this.popup.hidden = true);
@@ -361,8 +371,7 @@ export class Canvas {
     this.popup.querySelector("button")?.focus({ preventScroll: true });
   }
 
-  /** @param {Element} v @param {MouseEvent|KeyboardEvent} e */
-  menu(v, e) {
+  menu(v: Element, e: MouseEvent | KeyboardEvent) {
     const id = Number(v.getAttribute("data-id"));
     const s = this.model.nodes.get(id)?.sym;
     if (!s) return;

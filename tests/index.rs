@@ -33,8 +33,6 @@ fn index(root: &Path) {
     );
 }
 
-/// (from, kind, to) by name, with the file of static functions spelled out
-/// so the two helpers stay apart.
 fn edges(root: &Path) -> BTreeSet<(String, u8, String)> {
     let conn = Connection::open(root.join(".callmap/index.db")).unwrap();
     let mut st = conn

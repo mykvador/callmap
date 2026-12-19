@@ -13,6 +13,9 @@ jobs:
       RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release
@@ -26,7 +29,6 @@ jobs:
           New-Item -ItemType Directory -Force "$out\bin", "$out\lib\clang\$version" | Out-Null
           Copy-Item target\release\callmap.exe "$out\bin"
           Copy-Item "$llvm\bin\libclang.dll" "$out\bin"
-          # libclang finds stddef.h and friends in ..\lib\clang\<version> next to itself.
           Copy-Item "$llvm\lib\clang\$version\include" "$out\lib\clang\$version" -Recurse
           Copy-Item LICENSE, README.md $out
           $tag = (& "$llvm\bin\clang.exe" --version | Select-String -Pattern '\d+\.\d+\.\d+').Matches[0].Value
@@ -38,8 +40,6 @@ jobs:
             Write-Host "== $f"
             & $dumpbin.FullName /dependents "$out\bin\$f" | Select-String '\.dll' | ForEach-Object { $_.Line.Trim() }
           }
-          # Anything from the Visual C++ runtime goes in too, so a machine
-          # without the redistributable can still start it.
           $deps = & $dumpbin.FullName /dependents "$out\bin\libclang.dll" "$out\bin\callmap.exe" |
             Select-String '(?i)^\s+((vcruntime|msvcp|concrt)[\w_]*\.dll)' |
             ForEach-Object { $_.Matches[0].Groups[1].Value } | Sort-Object -Unique
@@ -97,8 +97,6 @@ jobs:
         run: |
           Set-Location $env:USERPROFILE
           Set-Content -Encoding ascii answer.txt "$env:USERPROFILE\xv6-riscv"
-          # A window of its own, like a double click: callmap is alone in its
-          # console, so it asks for a folder instead of printing usage.
           $app = Start-Process .\callmap\bin\callmap.exe -PassThru `
             -RedirectStandardInput answer.txt -RedirectStandardOutput explorer.txt
           $picker = $null
@@ -114,7 +112,6 @@ jobs:
           }
           "picker window: '$title'"
           if (-not $title) { throw "the folder picker showed no window" }
-          # Closing the picker leaves the typed answer, which points at xv6.
           Stop-Process -Id $picker.ProcessId
           $overview = $null
           for ($i = 0; $i -lt 60 -and -not $overview; $i++) {

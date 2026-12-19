@@ -1,6 +1,3 @@
-//! Walks one parsed translation unit and turns it into plain facts:
-//! symbols, occurrences and "slot holds value" assignments.
-
 #![allow(non_upper_case_globals)]
 
 use std::collections::{HashMap, HashSet};
@@ -21,7 +18,6 @@ pub struct Symbol {
     pub parent: u32,
     pub flags: u8,
     pub ty: String,
-    /// Index into `TuFacts::paths`, line, column.
     pub place: Option<(u32, u32, u32)>,
 }
 
@@ -48,7 +44,6 @@ pub struct Assign {
 #[derive(Default)]
 pub struct FileFacts {
     pub path: u32,
-    /// Walked by every unit that includes it rather than by one owner.
     pub shared: bool,
     pub occurrences: Vec<Occurrence>,
     pub assigns: Vec<Assign>,
@@ -57,32 +52,16 @@ pub struct FileFacts {
 pub struct TuFacts {
     pub paths: Vec<String>,
     pub deps: Vec<u32>,
-    /// Guarded headers this unit had something to walk in, whether it got
-    /// to walk them or not.
     pub reached: Vec<u32>,
     pub files: Vec<FileFacts>,
     pub symbols: Vec<Symbol>,
     pub diagnostics: crate::clang::Diagnostics,
 }
 
-/// Which translation unit owns which file. A guarded header is walked once,
-/// by one of the units that include it; everyone else skips it. Unguarded
-/// files (X-macro tables, .def files) can mean something different in each
-/// unit, so they never get here.
-///
-/// What a walk produces depends a little on the walker (`#ifdef`s on flags
-/// that differ between units, `__COUNTER__` names), so the owner is always
-/// the includer that sorts first, never the thread that got there first.
-/// A unit that sorts earlier takes a header over even after another one
-/// walked it; the writer then drops the loser's facts for it.
 pub struct Claims {
     pub ambiguous: HashSet<(u8, String)>,
     owners: Mutex<HashMap<String, u32>>,
-    /// Position of each unit in path order.
     rank: HashMap<u32, u32>,
-    /// The earliest unit that includes a header and is not being parsed
-    /// again. Nobody later may take the header, or the result would differ
-    /// from a clean run.
     floor: HashMap<String, u32>,
 }
 
@@ -388,7 +367,6 @@ impl Extractor<'_> {
         if usr.is_empty() {
             return NONE;
         }
-        // internal USRs can contain just a basename, e.g. two drivers' init.c
         let anchor = match kind {
             Kind::Function | Kind::Global if c.is_static() => Some(c),
             Kind::Function | Kind::Global
@@ -410,9 +388,6 @@ impl Extractor<'_> {
             if kind == Kind::Param && preferred_name(&name, &self.symbols[id as usize].name) {
                 self.symbols[id as usize].name = name;
             }
-            // The same symbol can first show up through a cursor that knows
-            // nothing of where it lives, such as a struct seen only as the
-            // type of a literal; take the place from a later one.
             if self.symbols[id as usize].place.is_none() {
                 let (flags, place) = self.locate(c, kind);
                 let s = &mut self.symbols[id as usize];
@@ -447,8 +422,6 @@ impl Extractor<'_> {
 
     fn locate(&mut self, c: Cursor, kind: Kind) -> (u8, Option<(u32, u32, u32)>) {
         let def = match kind {
-            // A parameter's home is the function definition, not whichever
-            // prototype happened to be seen first.
             Kind::Param => param_in_definition(c),
             _ => c.definition(),
         };
@@ -526,9 +499,6 @@ impl Extractor<'_> {
             CXCursor_FunctionDecl => self.function(c),
             CXCursor_StructDecl | CXCursor_UnionDecl | CXCursor_EnumDecl => {
                 let id = self.declare(c, ctx.container);
-                // A nameless struct inside a function, typically the element
-                // type of a lookup table, says nothing on its own; what its
-                // initializers use belongs to the function.
                 let in_function = ctx.container != NONE
                     && self.symbols[ctx.container as usize].kind == Kind::Function;
                 let nameless = id != NONE && self.symbols[id as usize].name.is_empty();
@@ -609,7 +579,6 @@ impl Extractor<'_> {
                     | CXUnaryOperator_PreDec => role::READ | role::WRITE,
                     CXUnaryOperator_AddrOf => role::ADDR,
                     CXUnaryOperator_Deref if ctx.role & role::CALL != 0 => role::CALL,
-                    // *obj->ptr = v reads the pointer and writes the pointee.
                     CXUnaryOperator_Deref => role::READ,
                     _ => role::READ,
                 };
@@ -632,7 +601,6 @@ impl Extractor<'_> {
                         ty,
                         Some(CXType_ConstantArray | CXType_IncompleteArray | CXType_VariableArray)
                     );
-                    // buf[i] writes the array, but ptr[i] only reads the pointer
                     let forward =
                         base || (ty == Some(CXType_Pointer) && ctx.role & role::CALL != 0);
                     self.walk(k, if forward { ctx } else { ctx.read() });
@@ -644,7 +612,6 @@ impl Extractor<'_> {
                     if kids[..i].iter().any(|old| old.same(*k)) {
                         continue;
                     }
-                    // libclang emits a VLA bound twice in sizeof(int[n++])
                     if k.type_kind() == CXType_VariableArray
                         || kids[i + 1..].iter().any(|other| other.same(*k))
                     {
@@ -709,8 +676,6 @@ impl Extractor<'_> {
     fn variable(&mut self, c: Cursor, ctx: Ctx) {
         let id = self.declare(c, ctx.container);
         let global = id != NONE && self.symbols[id as usize].kind == Kind::Global;
-        // A global's initializer belongs to the global, so tables of function
-        // pointers show up as edges from the table.
         let container = if global { id } else { ctx.container };
         let previous = self.table;
         self.table = NONE;
@@ -771,7 +736,6 @@ impl Extractor<'_> {
         if self.aliases.is_empty() {
             return;
         }
-        // a write or an escaped address invalidates the whole alias chain
         let mut unstable = HashSet::new();
         for file in &self.files {
             for o in &file.occurrences {
@@ -883,8 +847,6 @@ impl Extractor<'_> {
         }
     }
 
-    /// What an assignment target names, if it can hold a function pointer:
-    /// a variable, a parameter, a struct field, or an element of either.
     fn slot_of(&mut self, e: Cursor) -> u32 {
         let Some(e) = strip(e) else { return NONE };
         match e.kind() {
@@ -916,7 +878,6 @@ impl Extractor<'_> {
     fn init_list(&mut self, c: Cursor, ctx: Ctx) {
         let kids = c.children();
         if c.type_kind() != CXType_Record {
-            // Arrays: every element lands in the same slot as the array itself.
             for k in kids {
                 match designated(k) {
                     Some((designators, value)) => {
@@ -1039,8 +1000,6 @@ impl Extractor<'_> {
         id
     }
 
-    /// Macro expansions come from the preprocessing record, outside the AST,
-    /// so the enclosing function has to be found by position.
     fn attach_expansions(&mut self) {
         for bodies in &mut self.bodies {
             bodies.sort_unstable();
@@ -1089,9 +1048,6 @@ fn param_in_definition(c: Cursor) -> Option<Cursor> {
     (i < def.arg_count().max(0) as u32).then(|| def.arg(i))
 }
 
-/// A prototype and a definition can name a parameter differently; any real
-/// name beats the `argN` made up for an unnamed one, then the smaller wins,
-/// so the answer does not depend on which declaration was seen first.
 pub fn preferred_name(new: &str, old: &str) -> bool {
     let made_up = |n: &str| {
         n.strip_prefix("arg")
@@ -1104,7 +1060,6 @@ fn param_usr(func_usr: &str, index: u32) -> String {
     format!("{func_usr}@arg{index}")
 }
 
-/// Peel off parentheses, casts and implicit conversions.
 fn strip(mut e: Cursor) -> Option<Cursor> {
     loop {
         match e.kind() {

@@ -259,13 +259,10 @@ fn api(
 #[derive(Serialize)]
 struct FileView {
     id: i64,
-    /// The file's own symbol, for showing what it defines and includes.
     symbol: Option<i64>,
     path: String,
     text: String,
     stale: bool,
-    /// Flattened (start, len, symbol, role) quadruples, in UTF-16 units of
-    /// `text` so the browser can slice without decoding.
     refs: Vec<i64>,
     symbols: HashMap<i64, (String, Kind)>,
 }
@@ -340,8 +337,6 @@ fn file(app: &App, conn: &Connection, id: i64) -> rusqlite::Result<Option<Value>
     Ok(serde_json::to_value(view).ok())
 }
 
-/// Byte offset to UTF-16 offset in the lossily decoded text. Most C is plain
-/// ASCII, where the two agree and no table is built.
 struct Utf16Offsets(Option<Vec<u32>>);
 
 impl Utf16Offsets {
@@ -359,7 +354,6 @@ impl Utf16Offsets {
                 units += c.len_utf16() as u32;
             }
             if !chunk.invalid().is_empty() {
-                // from_utf8_lossy turns each invalid run into one U+FFFD.
                 for _ in chunk.invalid() {
                     map.push(units);
                 }

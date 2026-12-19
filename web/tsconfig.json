@@ -1,14 +1,23 @@
 {
   "compilerOptions": {
-    "allowJs": true,
-    "checkJs": true,
     "noEmit": true,
     "strict": true,
     "target": "es2022",
     "module": "es2022",
     "moduleResolution": "bundler",
-    "lib": ["es2023", "dom", "dom.iterable"],
-    "skipLibCheck": true
+    "lib": [
+      "es2023",
+      "dom",
+      "dom.iterable"
+    ],
+    "skipLibCheck": true,
+    "erasableSyntaxOnly": true,
+    "verbatimModuleSyntax": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "allowImportingTsExtensions": true
   },
-  "include": ["js/*.js"]
+  "include": [
+    "src/*.ts"
+  ]
 }

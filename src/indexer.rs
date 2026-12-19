@@ -73,8 +73,6 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     let mut failed = Vec::new();
     let mut parsed = Vec::new();
     let mut progress = Progress::new(jobs.len(), opts.verbose);
-    // A header whose owner stopped including it (or vanished) would sit
-    // unwalked forever; hand it to some unit that still includes it.
     let mut rounds = 0;
     if wiped {
         loop {
@@ -126,8 +124,6 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         let occurrences = db::reference_count(&conn, full)?;
         conn.execute_batch("COMMIT")?;
         if wiped {
-            // Statistics barely move when a few files change, and gathering
-            // them costs seconds on a big tree.
             if parsed.len() * 10 >= units.len() {
                 conn.execute_batch("ANALYZE")?;
             }
@@ -223,8 +219,6 @@ fn parse(
     Ok(round)
 }
 
-/// Work out which units need parsing again and wipe what they produced
-/// last time.
 fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<(Vec<Job>, bool)> {
     let mut known: HashMap<(String, String), i64> = HashMap::new();
     {
@@ -313,8 +307,6 @@ fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<(Vec<Job>, bool)>
         conn.execute("DELETE FROM units WHERE id = ?1", [u])?;
     }
 
-    // In the order that decides header ownership, so a header is usually
-    // walked by its owner first and seldom taken over.
     jobs.sort_by_cached_key(|j| (j.file.display().to_string(), j.args.join("\u{1f}")));
     Ok((jobs, !dirty.is_empty()))
 }
@@ -348,8 +340,6 @@ fn header_now_exists(problem: &str, file: &str, args: &str) -> bool {
 }
 
 fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
-    // Symbols placed in a file one of these units walked lose their place;
-    // the reparse puts them back, or another unit's declaration takes over.
     let mut unplace: HashSet<i64> = HashSet::new();
     {
         let mut owned = conn.prepare("SELECT id FROM files WHERE owner = ?1")?;
@@ -373,11 +363,6 @@ fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
         conn.execute("UPDATE files SET owner = NULL WHERE owner = ?1", [u])?;
         conn.execute("DELETE FROM unit_deps WHERE unit = ?1", [u])?;
     }
-    // A unit that stays and has the place's file in front of it, either
-    // walking it or including it, shows the file has not changed, so the
-    // place it saw still holds. Clearing it would lose places that only
-    // such units can see, like a static inline function defined in a
-    // header under a flag only some units set.
     for f in &unplace {
         conn.execute(
             "UPDATE symbols SET file = NULL, line = NULL, start = NULL, flags = flags & ?2
@@ -396,16 +381,11 @@ fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// A declaration alone cannot tell us which binary it belongs to.
-/// Revisit only defining units when a name changes between unique and
-/// ambiguous. A third unit's prototype stays unresolved until unique again.
 fn reconcile_definitions(
     conn: &Connection,
     old: &mut HashSet<(u8, String)>,
     full: bool,
 ) -> rusqlite::Result<Vec<Job>> {
-    // Recheck only affected names on incremental runs, including names
-    // whose last definition has disappeared.
     let mut current = if full { HashSet::new() } else { old.clone() };
     if !full {
         let mut st = conn.prepare(
@@ -458,7 +438,6 @@ fn reconcile_definitions(
     requeue(conn, ids)
 }
 
-/// Units in path order, the order that decides who owns a header.
 fn ranks(conn: &Connection) -> rusqlite::Result<HashMap<u32, u32>> {
     let mut st = conn.prepare("SELECT id FROM units ORDER BY file, args")?;
     let ids = st.query_map([], |r| r.get::<_, i64>(0))?;
@@ -469,8 +448,6 @@ fn ranks(conn: &Connection) -> rusqlite::Result<HashMap<u32, u32>> {
     Ok(rank)
 }
 
-/// Claims as they stand between rounds: owners left in the database, and for
-/// every header the earliest unit that includes it and keeps its facts.
 fn claims(conn: &Connection) -> rusqlite::Result<Claims> {
     let rank = ranks(conn)?;
     let mut st = conn.prepare("SELECT path, owner FROM files WHERE owner IS NOT NULL")?;
@@ -493,8 +470,6 @@ fn claims(conn: &Connection) -> rusqlite::Result<Claims> {
     Ok(Claims::new(owners, rank, floor))
 }
 
-/// Guarded headers that were walked once but have no owner now. For each,
-/// pick the first unit that still includes it and queue it for a full reparse.
 fn adopt_orphans(conn: &Connection, root: &Path) -> rusqlite::Result<Vec<Job>> {
     let rank = ranks(conn)?;
     let mut first: HashMap<String, (u32, i64)> = HashMap::new();

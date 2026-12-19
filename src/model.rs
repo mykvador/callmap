@@ -37,7 +37,6 @@ impl Kind {
         }
     }
 
-    /// Something a function pointer can live in.
     pub fn is_slot(self) -> bool {
         matches!(self, Kind::Field | Kind::Global | Kind::Param | Kind::Local)
     }
@@ -53,7 +52,6 @@ pub mod role {
     pub const TYPE: u16 = 1 << 6;
     pub const EXPAND: u16 = 1 << 7;
     pub const INCLUDE: u16 = 1 << 8;
-    /// The reference comes out of a macro body; the span covers the macro name.
     pub const MACRO: u16 = 1 << 9;
 }
 
@@ -61,7 +59,6 @@ pub mod flag {
     pub const STATIC: u8 = 1 << 0;
     pub const DEFINED: u8 = 1 << 1;
     pub const FUNCTION_LIKE: u8 = 1 << 2;
-    /// Declared outside the indexed tree, e.g. libc.
     pub const EXTERNAL: u8 = 1 << 3;
 }
 

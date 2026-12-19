@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { layout, curve, width, height } from "../web/js/flow-model.js";
-import { dot } from "../web/js/flow-export.js";
+import { layout, curve, width, height } from "../web/src/flow-model.ts";
+import { dot } from "../web/src/flow-export.ts";
 
 const sym = (id, name = `func_${id}`) => ({ id, name, kind: "function", path: `${id}.c`, line: 2 });
 const item = (id) => ({ sym: sym(id), roles: 4, n: 1 });

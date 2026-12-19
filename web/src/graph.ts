@@ -1,26 +1,21 @@
-// @ts-check
-import { h, svg, perFrame } from "./dom.js";
-import { access, basename, kindName, label, signature } from "./names.js";
+import type { Group, Item, Neighborhood, Sym } from "./api.ts";
+import { h, svg, perFrame } from "./dom.ts";
+import { access, basename, kindName, label, signature } from "./names.ts";
 
-/**
- * @typedef {import("./api.js").Neighborhood} Neighborhood
- * @typedef {import("./api.js").Group} Group
- * @typedef {import("./api.js").Item} Item
- * @typedef {import("./api.js").Sym} Sym
- *
- * @typedef {{ src: number, dst: number, holds: boolean, target?: number }} Edge
- * @typedef {{
- *   go: (id: number) => void,
- *   sites: (edge: Edge, from: Sym, to: Sym, node: HTMLElement) => void,
- *   open: (sym: Sym) => void,
- * }} Actions
- */
+export type Edge = {
+  src: number;
+  dst: number;
+  holds: boolean;
+  target?: number;
+};
 
-// Lists longer than this start folded.
+export type Actions = {
+  go: (id: number) => void;
+  sites: (edge: Edge, from: Sym, to: Sym, node: HTMLElement) => void;
+  open: (sym: Sym) => void;
+};
 const FOLD = 10;
 const FOLD_CHILDREN = 6;
-
-/** How each group is drawn: calls solid, calls through pointers dashed, the rest light. */
 const WIRE = {
   callers: "call",
   callees: "call",
@@ -30,18 +25,7 @@ const WIRE = {
   implementations: "indirect",
 };
 
-/**
- * Which edge a row stands for, so its sites can be fetched. `parent` is the
- * row a nested row sits under.
- *
- * @param {Group} group
- * @param {boolean} incoming
- * @param {Sym} center
- * @param {Item} item
- * @param {Item} [parent]
- * @returns {Edge | null}
- */
-export function edgeOf(group, incoming, center, item, parent) {
+export function edgeOf(group: Group, incoming: boolean, center: Sym, item: Item, parent?: Item): Edge | null {
   const id = item.sym.id;
   if (parent) {
     switch (group.key) {
@@ -58,7 +42,7 @@ export function edgeOf(group, incoming, center, item, parent) {
   }
   switch (group.key) {
     case "indirect_callers":
-      return item.via ? { src: id, dst: item.via.id, target:center.id, holds: false } : null;
+      return item.via ? { src: id, dst: item.via.id, target: center.id, holds: false } : null;
     case "stored":
       return { src: id, dst: center.id, holds: true };
     case "targets":
@@ -72,26 +56,37 @@ export function edgeOf(group, incoming, center, item, parent) {
 }
 
 export class Graph {
-  /**
-   * @param {HTMLElement} scroller
-   * @param {Actions} actions
-   */
-  constructor(scroller, actions) {
+  scroller: HTMLElement;
+  actions: Actions;
+  root: HTMLElement | null;
+  wires: SVGElement | null;
+  center: HTMLElement | null;
+  sides: {
+    side: HTMLElement;
+    incoming: boolean;
+    groups: {
+      wire: string;
+      rows: {
+        node: HTMLElement;
+        edge: Edge | null;
+        item: Item;
+      }[];
+    }[];
+  }[];
+  data: Neighborhood | null;
+  lit: HTMLElement | null;
+  redraw: () => void;
+  resize: ResizeObserver;
+
+  constructor(scroller: HTMLElement, actions: Actions) {
     this.scroller = scroller;
     this.actions = actions;
-    /** @type {HTMLElement | null} */
     this.root = null;
-    /** @type {SVGElement | null} */
     this.wires = null;
-    /** @type {HTMLElement | null} */
     this.center = null;
-    /** @type {{ side: HTMLElement, incoming: boolean, groups: { wire: string, rows: { node: HTMLElement, edge: Edge | null, item: Item }[] }[] }[]} */
     this.sides = [];
-    /** @type {Neighborhood | null} */
     this.data = null;
-    /** @type {HTMLElement | null} */
     this.lit = null;
-
     this.redraw = perFrame(() => this.draw());
     scroller.addEventListener("scroll", this.redraw, { passive: true });
     this.resize = new ResizeObserver(this.redraw);
@@ -99,8 +94,7 @@ export class Graph {
     document.fonts?.ready.then(this.redraw);
   }
 
-  /** @param {Neighborhood} n */
-  show(n) {
+  show(n: Neighborhood) {
     this.data = n;
     this.lit = null;
     const s = n.symbol;
@@ -109,12 +103,8 @@ export class Graph {
     this.sides = [];
     const incoming = this.renderSide(n.incoming, true, s);
     const outgoing = this.renderSide(n.outgoing, false, s);
-
     const lonely =
-      n.incoming.length === 0 && n.outgoing.length === 0
-        ? h("p", { class: "lonely" }, lonelyText(s))
-        : null;
-
+      n.incoming.length === 0 && n.outgoing.length === 0 ? h("p", { class: "lonely" }, lonelyText(s)) : null;
     this.root = h("div", { class: "graph" }, this.wires, incoming, this.center, outgoing, lonely);
     this.resize.disconnect();
     this.resize.observe(this.scroller);
@@ -125,8 +115,7 @@ export class Graph {
     this.draw();
   }
 
-  /** @param {Neighborhood} n */
-  renderCenter(n) {
+  renderCenter(n: Neighborhood) {
     const s = n.symbol;
     const sig = signature(s);
     let where;
@@ -139,8 +128,9 @@ export class Graph {
     } else {
       where = h("p", { class: "empty" }, s.external ? "Declared outside the project" : "No location recorded");
     }
-    const kind = [s.static ? "static" : "", kindName(s.kind), s.parent ? `in ${s.parent}` : ""].filter(Boolean).join(" ");
-
+    const kind = [s.static ? "static" : "", kindName(s.kind), s.parent ? `in ${s.parent}` : ""]
+      .filter(Boolean)
+      .join(" ");
     let members = null;
     if (n.members.length) {
       const heading = s.kind === "file" ? "Defines" : s.kind === "enum" ? "Constants" : "Fields";
@@ -151,7 +141,6 @@ export class Graph {
         this.list(n.members, null, false, s, Infinity),
       );
     }
-
     return h(
       "div",
       { class: `center k-${s.kind}` },
@@ -159,25 +148,42 @@ export class Graph {
       h("h2", null, label(s)),
       sig && sig !== label(s) ? h("p", { class: "sig" }, sig) : null,
       where,
-      ["function","field","global"].includes(s.kind) ?
-        h("div",{class:"inspect-actions"},
-          h("button",{onclick:()=>{location.hash="#/impact/"+s.id+"/3/0";}},"Impact"),
-          s.kind==="function" ? h("button",{onclick:()=>{location.hash="#/path/"+s.id;}},"Find path") : null) : null,
+      ["function", "field", "global"].includes(s.kind)
+        ? h(
+            "div",
+            { class: "inspect-actions" },
+            h(
+              "button",
+              {
+                onclick: () => {
+                  location.hash = "#/impact/" + s.id + "/3/0";
+                },
+              },
+              "Impact",
+            ),
+            s.kind === "function"
+              ? h(
+                  "button",
+                  {
+                    onclick: () => {
+                      location.hash = "#/path/" + s.id;
+                    },
+                  },
+                  "Find path",
+                )
+              : null,
+          )
+        : null,
       members,
     );
   }
 
-  /**
-   * @param {Group[]} groups
-   * @param {boolean} incoming
-   * @param {Sym} center
-   */
-  renderSide(groups, incoming, center) {
+  renderSide(groups: Group[], incoming: boolean, center: Sym) {
     const side = h("div", { class: `side ${incoming ? "in" : "out"}` });
-    const entry = { side, incoming, groups: /** @type {typeof this.sides[0]["groups"]} */ ([]) };
+    const entry = { side, incoming, groups: [] as (typeof this.sides)[0]["groups"] };
     for (const g of groups) {
-      const wire = WIRE[/** @type {keyof typeof WIRE} */ (g.key)] ?? "use";
-      const rows = /** @type {typeof entry.groups[0]["rows"]} */ ([]);
+      const wire = WIRE[g.key as keyof typeof WIRE] ?? "use";
+      const rows = [] as (typeof entry.groups)[0]["rows"];
       const total = g.items.length + (g.more ?? 0);
       const el = h(
         "section",
@@ -193,25 +199,24 @@ export class Graph {
     return side;
   }
 
-  /**
-   * @param {Item[]} items
-   * @param {Group | null} group null for members of the centre symbol
-   * @param {boolean} incoming
-   * @param {Sym} center
-   * @param {number} fold
-   * @param {{ node: HTMLElement, edge: Edge | null, item: Item }[]} [rows] collects top-level rows for wiring
-   * @param {Item} [parent]
-   */
-  list(items, group, incoming, center, fold, rows, parent) {
+  list(
+    items: Item[],
+    group: Group | null,
+    incoming: boolean,
+    center: Sym,
+    fold: number,
+    rows?: { node: HTMLElement; edge: Edge | null; item: Item }[],
+    parent?: Item,
+  ) {
     const ol = h("ol");
-    const add = (/** @type {Item[]} */ batch) => {
+    const add = (batch: Item[]) => {
       for (const item of batch) {
         const edge = group ? edgeOf(group, incoming, center, item, parent) : null;
-        const node = this.node(item, edge, group, incoming, center, parent);
+        const node = this.node(item, edge, group, center, parent);
         const li = h("li", null, node);
         if (item.children?.length && group) {
           const nested = this.list(item.children, group, incoming, center, FOLD_CHILDREN, undefined, item);
-          const ul = h("ul", { class: WIRE[/** @type {keyof typeof WIRE} */ (group.key)] === "indirect" ? "indirect" : "" });
+          const ul = h("ul", { class: WIRE[group.key as keyof typeof WIRE] === "indirect" ? "indirect" : "" });
           ul.append(...nested.childNodes);
           li.append(ul);
           if (item.more) li.append(h("p", { class: "note" }, `${item.more} more not shown`));
@@ -234,15 +239,7 @@ export class Graph {
     return ol;
   }
 
-  /**
-   * @param {Item} item
-   * @param {Edge | null} edge
-   * @param {Group | null} group
-   * @param {boolean} incoming
-   * @param {Sym} center
-   * @param {Item} [parent]
-   */
-  node(item, edge, group, incoming, center, parent) {
+  node(item: Item, edge: Edge | null, group: Group | null, center: Sym, parent?: Item) {
     const s = item.sym;
     let meta = "";
     if (parent || !group) meta = access(item.roles);
@@ -250,11 +247,9 @@ export class Graph {
       meta = basename(s.path);
     }
     if (s.external) meta = "external";
-
     const name = [label(s, !parent && group !== null)];
     const via = item.via ? h("small", null, ` via ${label(item.via, true)}`) : null;
     const title = [kindName(s.kind), s.path ? `${s.path}:${s.line ?? ""}` : ""].filter(Boolean).join("  ");
-
     const node = h(
       "div",
       { class: `node k-${s.kind}` },
@@ -284,22 +279,13 @@ export class Graph {
     return node;
   }
 
-  /**
-   * The two symbols an edge joins, for describing it.
-   * @param {Edge} edge
-   * @param {Item} item
-   * @param {Sym} center
-   * @param {Item} [parent]
-   * @returns {[Sym, Sym]}
-   */
-  ends(edge, item, center, parent) {
+  ends(edge: Edge, item: Item, center: Sym, parent?: Item): [Sym, Sym] {
     const known = [center, item.sym, parent?.sym, item.via].filter((s) => s !== undefined);
-    const find = (/** @type {number} */ id) => /** @type {Sym} */ (known.find((s) => s?.id === id));
+    const find = (id: number) => known.find((s) => s?.id === id) as Sym;
     return [find(edge.src), find(edge.dst)];
   }
 
-  /** @param {HTMLElement | null} node */
-  light(node) {
+  light(node: HTMLElement | null) {
     this.lit?.classList.remove("lit");
     this.lit = node;
     node?.classList.add("lit");
@@ -311,14 +297,12 @@ export class Graph {
     const center = this.center;
     if (!root || !wires || !center || !root.isConnected) return;
     if (getComputedStyle(wires).display === "none") return;
-
     const g = root.getBoundingClientRect();
     const c = center.getBoundingClientRect();
     wires.setAttribute("width", String(g.width));
     wires.setAttribute("height", String(g.height));
     wires.setAttribute("viewBox", `0 0 ${g.width} ${g.height}`);
     wires.replaceChildren(defs());
-
     for (const { side, incoming, groups } of this.sides) {
       const sr = side.getBoundingClientRect();
       const edge = (incoming ? sr.right : sr.left) - g.left;
@@ -327,7 +311,6 @@ export class Graph {
       const drawn = groups.filter((gr) => gr.rows.some((r) => r.node.isConnected));
       const step = drawn.length > 1 ? Math.min(8, (gap - 20) / (drawn.length - 1)) : 0;
       const dir = incoming ? 1 : -1;
-
       drawn.forEach((group, i) => {
         const trunk = edge + dir * (drawn.length > 1 ? 10 + i * step : gap / 2);
         const port = Math.min(c.top - g.top + 20 + i * 8, c.bottom - g.top - 8);
@@ -339,52 +322,54 @@ export class Graph {
           });
         if (!ys.length) return;
         wireGroup(wires, group.wire, incoming, edge, trunk, box, Math.round(port) + 0.5, ys, (row) => {
-          if (row.edge) this.actions.sites(row.edge, ...this.ends(row.edge, row.item, /** @type {Neighborhood} */ (this.data).symbol), row.node);
+          if (row.edge)
+            this.actions.sites(
+              row.edge,
+              ...this.ends(row.edge, row.item, (this.data as Neighborhood).symbol),
+              row.node,
+            );
         });
       });
     }
   }
 }
 
-/**
- * One group's wiring: a tick from every row to a vertical trunk, and the
- * trunk into the centre box at `port`. The outermost legs and the trunk are
- * one path with rounded corners so dashes stay continuous; inner legs join
- * it at a dot.
- *
- * @template R
- * @param {SVGElement} wires
- * @param {string} kind
- * @param {boolean} incoming
- * @param {number} edge x where rows end
- * @param {number} trunk
- * @param {number} box x of the centre box side
- * @param {number} port
- * @param {{ y: number, row: R }[]} ys
- * @param {(row: R) => void} onpick
- */
-function wireGroup(wires, kind, incoming, edge, trunk, box, port, ys, onpick) {
+function wireGroup<R>(
+  wires: SVGElement,
+  kind: string,
+  incoming: boolean,
+  edge: number,
+  trunk: number,
+  box: number,
+  port: number,
+  ys: { y: number; row: R }[],
+  onpick: (row: R) => void,
+) {
   const cls = kind === "call" ? "" : kind;
   const rowEnd = incoming ? "" : "url(#arrow)";
   const boxEnd = incoming ? "url(#arrow)" : "";
   const top = Math.min(port, ys[0].y);
   const bottom = Math.max(port, ys[ys.length - 1].y);
-
-  /** @type {{ y: number, to: number, end: string }[]} */
-  const stops = ys.map(({ y }) => ({ y, to: edge, end: rowEnd }));
+  const stops: { y: number; to: number; end: string }[] = ys.map(({ y }) => ({ y, to: edge, end: rowEnd }));
   stops.push({ y: port, to: box, end: boxEnd });
   stops.sort((a, b) => a.y - b.y || (a.to === box ? 1 : -1));
   const first = stops[0];
   const last = stops[stops.length - 1];
-
   if (top === bottom) {
-    // Everything on one line: a straight wire from the row to the box.
     const p = svg("path", { d: `M${edge} ${port}H${box}`, class: cls });
     if (incoming) p.setAttribute("marker-end", boxEnd);
     else p.setAttribute("marker-start", rowEnd);
     wires.append(p);
   } else {
-    const p = svg("path", { d: corners([[first.to, first.y], [trunk, first.y], [trunk, last.y], [last.to, last.y]]), class: cls });
+    const p = svg("path", {
+      d: corners([
+        [first.to, first.y],
+        [trunk, first.y],
+        [trunk, last.y],
+        [last.to, last.y],
+      ]),
+      class: cls,
+    });
     if (first.end) p.setAttribute("marker-start", first.end);
     if (last.end) p.setAttribute("marker-end", last.end);
     wires.append(p);
@@ -394,7 +379,6 @@ function wireGroup(wires, kind, incoming, edge, trunk, box, port, ys, onpick) {
       wires.append(leg, svg("circle", { cx: trunk, cy: s.y, r: 2, class: cls }));
     }
   }
-
   for (const { y, row } of ys) {
     const hit = svg("path", { d: `M${edge} ${y}H${trunk}`, class: "hit" });
     hit.addEventListener("click", () => onpick(row));
@@ -402,11 +386,7 @@ function wireGroup(wires, kind, incoming, edge, trunk, box, port, ys, onpick) {
   }
 }
 
-/**
- * Orthogonal polyline with its corners rounded.
- * @param {[number, number][]} pts
- */
-function corners(pts) {
+function corners(pts: [number, number][]) {
   const r = 4;
   let d = `M${pts[0][0]} ${pts[0][1]}`;
   for (let i = 1; i < pts.length - 1; i++) {
@@ -420,10 +400,10 @@ function corners(pts) {
       d += `L${x} ${y}`;
       continue;
     }
-    const ax = x - (Math.sign(x - px) * k);
-    const ay = y - (Math.sign(y - py) * k);
-    const bx = x + (Math.sign(nx - x) * k);
-    const by = y + (Math.sign(ny - y) * k);
+    const ax = x - Math.sign(x - px) * k;
+    const ay = y - Math.sign(y - py) * k;
+    const bx = x + Math.sign(nx - x) * k;
+    const by = y + Math.sign(ny - y) * k;
     d += `L${ax} ${ay}Q${x} ${y} ${bx} ${by}`;
   }
   const [lx, ly] = pts[pts.length - 1];
@@ -447,8 +427,7 @@ function defs() {
   return d;
 }
 
-/** @param {Sym} s */
-function lonelyText(s) {
+function lonelyText(s: Sym) {
   if (s.external) return "Nothing in the project calls or uses this.";
   switch (s.kind) {
     case "function":

@@ -1,5 +1,6 @@
-// loaded only by the standalone example
-function offline(path) {
+export class NotFound extends Error {}
+
+export async function get(path) {
   if (path in snapshot) return snapshot[path];
   const [endpoint, params] = path.split("?");
   const q = new URLSearchParams(params);

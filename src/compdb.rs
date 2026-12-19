@@ -52,9 +52,6 @@ pub fn load(path: &Path) -> io::Result<Vec<Unit>> {
     Ok(units)
 }
 
-/// Without a compilation database: every .c file under the root, with every
-/// directory that holds a header on the include path. Crude, but it gets
-/// small projects like xv6 to parse without a build.
 pub fn guess(root: &Path) -> Vec<Unit> {
     let mut sources = Vec::new();
     let mut header_dirs = BTreeSet::new();
@@ -72,16 +69,11 @@ pub fn guess(root: &Path) -> Vec<Unit> {
     );
     sources.sort();
 
-    // Header directories go in as -iquote, so a project's own fcntl.h does not
-    // shadow the system one for files that include <fcntl.h>. No builtins either:
-    // kernels routinely define their own log() or printf().
     let mut args = vec![
         "-xc".to_string(),
         "-fno-builtin".to_string(),
         format!("-I{}", root.display()),
     ];
-    // Avoid copying thousands of speculative include directories into
-    // every command on large trees. Real builds need their compilation DB.
     if header_dirs.len() > 128 {
         eprintln!(
             "many header directories, limiting guessed paths to the root and include/. Supply compile_commands.json for accurate results"
@@ -135,8 +127,6 @@ fn absolute(dir: &Path, p: &Path) -> PathBuf {
     canonical(&joined).unwrap_or(joined)
 }
 
-/// `Path::canonicalize`, except that on Windows it keeps `C:\...` rather
-/// than `\\?\C:\...`, which never prefixes the paths clang reports.
 pub fn canonical(path: &Path) -> std::io::Result<PathBuf> {
     let p = path.canonicalize()?;
     #[cfg(windows)]
@@ -162,9 +152,6 @@ fn defaults() -> Vec<String> {
     args
 }
 
-/// Keep only what changes how the code is preprocessed and parsed. Build
-/// systems pass plenty of flags that a gcc-built project understands and
-/// libclang does not; dropping them is cheaper than failing the unit.
 pub fn sanitize(raw: &[String], dir: &Path) -> Vec<String> {
     let mut out = vec!["-xc".to_string()];
     let mut it = raw.iter().skip(1).peekable();
@@ -246,8 +233,6 @@ pub fn sanitize(raw: &[String], dir: &Path) -> Vec<String> {
     out
 }
 
-/// Split a shell command line the way a POSIX shell would for the simple
-/// cases compilation databases contain: quotes and backslash escapes.
 pub fn split_command(cmd: &str) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();

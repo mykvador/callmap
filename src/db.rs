@@ -36,7 +36,6 @@ CREATE TABLE IF NOT EXISTS units (
 CREATE TABLE IF NOT EXISTS unit_deps (
     unit INTEGER NOT NULL,
     file INTEGER NOT NULL,
-    -- had code to walk in a guarded header, so takes part in owning it
     reached INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (unit, file)
 ) WITHOUT ROWID;
@@ -141,8 +140,6 @@ pub fn open_ro(path: &Path) -> Result<Connection> {
     Ok(conn)
 }
 
-/// Maps the per-unit numbering used by the extractor onto rows in the
-/// database. Lives for a whole indexing run; one instance, one thread.
 pub struct Writer<'c> {
     conn: &'c Connection,
     files: HashMap<String, i64>,
@@ -150,16 +147,11 @@ pub struct Writer<'c> {
     symbols: HashMap<String, Stored>,
 }
 
-/// Where a symbol is shown, and how good a place that is: a definition beats
-/// a declaration. Between equals the first in path order wins, so the answer
-/// does not depend on which unit finished parsing first.
 #[derive(Clone, Copy)]
 struct Stored {
     id: i64,
     rank: u8,
     place: Option<(i64, u32, u32)>,
-    /// Hash of the stored name. One symbol can be spelled two ways, like a
-    /// parameter renamed between prototypes; see `preferred_name`.
     name: u64,
     external: bool,
 }
@@ -286,8 +278,6 @@ impl<'c> Writer<'c> {
                         stored.rank = rank;
                         stored.place = place;
                     }
-                    // Seen declared outside the tree by any unit stays that
-                    // way, whichever unit happens to win the place.
                     if s.flags & flag::EXTERNAL != 0 && !stored.external {
                         self.conn.execute(
                             "UPDATE symbols SET flags = flags | ?2 WHERE id = ?1",
@@ -364,7 +354,6 @@ impl<'c> Writer<'c> {
         for f in &facts.files {
             let file = paths[f.path as usize];
             if !f.shared {
-                // An earlier unit took the header after this one walked it.
                 if claims.owner(&facts.paths[f.path as usize]) != Some(unit as u32) {
                     continue;
                 }
@@ -438,9 +427,6 @@ pub fn stat(path: &str) -> (i64, i64) {
     }
 }
 
-/// Capture both sides of an edit. A vanished function or assignment
-/// still needs its old outgoing edges removed. Shared headers can have
-/// surviving facts from other units, so re-aggregate by source, not unit.
 pub fn touch(conn: &Connection, unit: i64) -> Result<()> {
     for sql in [
         "INSERT OR IGNORE INTO touched SELECT symbol FROM occurrences WHERE unit=?1",
@@ -457,8 +443,6 @@ pub fn touch(conn: &Connection, unit: i64) -> Result<()> {
 }
 
 pub fn rebuild_edges(conn: &Connection, full: bool) -> Result<usize> {
-    // Files without an owner are walked by every unit that includes them, so
-    // the same reference can be stored once per unit.
     let shared: HashSet<i64> = conn
         .prepare("SELECT id FROM files WHERE shared = 1")?
         .query_map([], |r| r.get(0))?
@@ -483,8 +467,6 @@ pub fn rebuild_edges(conn: &Connection, full: bool) -> Result<usize> {
                 continue;
             }
             let kind = Kind::from_u8(r.get(5)?);
-            // Parameters and locals are private to their function; only
-            // calls through them say anything about the program's shape.
             if matches!(kind, Kind::Param | Kind::Local) && role & crate::model::role::CALL == 0 {
                 continue;
             }
@@ -532,10 +514,6 @@ pub fn rebuild_edges(conn: &Connection, full: bool) -> Result<usize> {
     Ok(edges.len())
 }
 
-/// Puts every symbol declared inside the tree at its first definition, or
-/// its first declaration if it has none, in path order. The writer already
-/// picks places as units come in, but which units walked a header can shift
-/// during a run; the occurrences left at the end are the settled answer.
 pub fn place_symbols(conn: &Connection, everything: bool) -> Result<usize> {
     let from = if everything {
         "occurrences o"
@@ -568,7 +546,6 @@ pub fn place_symbols(conn: &Connection, everything: bool) -> Result<usize> {
     )
 }
 
-/// Drop symbols nothing points at any more, e.g. after a file was edited.
 pub fn collect_garbage(conn: &Connection, full: bool) -> Result<()> {
     if !full {
         conn.execute_batch("WITH RECURSIVE ancestors(id) AS (

@@ -9,7 +9,7 @@ use crate::model::{EdgeKind, Kind, flag, role};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS occurrences (
     container INTEGER
 );
 CREATE INDEX IF NOT EXISTS definitions ON occurrences(symbol, file, unit) WHERE role & 1 != 0;
+CREATE INDEX IF NOT EXISTS call_sites ON occurrences(container,symbol,file,start) WHERE role & 4 != 0;
 CREATE INDEX IF NOT EXISTS occurrences_file ON occurrences (file, start);
 CREATE INDEX IF NOT EXISTS occurrences_symbol ON occurrences (symbol, container);
 CREATE INDEX IF NOT EXISTS occurrences_container ON occurrences(container);
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS assigns (
 );
 CREATE INDEX IF NOT EXISTS assigns_value ON assigns(value);
 CREATE INDEX IF NOT EXISTS assigns_unit ON assigns (unit);
+CREATE INDEX IF NOT EXISTS assigns_owner ON assigns(slot, container);
 CREATE INDEX IF NOT EXISTS assigns_pair ON assigns (slot, value);
 CREATE TABLE IF NOT EXISTS edges (
     src INTEGER NOT NULL,

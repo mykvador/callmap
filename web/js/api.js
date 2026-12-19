@@ -29,7 +29,8 @@
  * @typedef {[number, number, string]} TreeEntry file id, file symbol id, path
  */
 
-/** @typedef {{ sym: Sym, via: Sym|null, line: number|null, file: number|null }} Hop */
+/** @typedef {{ slot: Sym, value: Sym, file: number, line: number, path: string }} Assignment */
+/** @typedef {{ sym: Sym, via: Sym|null, line: number|null, file: number|null, path?: string, receiver?: Sym, evidence?: Assignment[] }} Hop */
 
 /** @param {number} from @param {number} to @param {boolean} indirect @returns {Promise<Hop[]>} */
 export const trace = (from, to, indirect) => get('path?from='+from+'&to='+to+'&indirect='+Number(indirect));
@@ -111,9 +112,10 @@ export const search = (q) => get(`search?q=${encodeURIComponent(q)}&limit=40`);
  * @param {number} src
  * @param {number} dst
  * @param {boolean} holds
+ * @param {number} [target]
  * @returns {Promise<Site[]>}
  */
-export const sites = (src, dst, holds) => get(`sites?src=${src}&dst=${dst}${holds ? "&holds" : ""}`);
+export const sites = (src, dst, holds, target) => get(`sites?src=${src}&dst=${dst}${holds ? "&holds" : ""}${target ? "&target="+target : ""}`);
 
 /** @returns {Promise<TreeEntry[]>} */
 export const tree = () => get("tree");

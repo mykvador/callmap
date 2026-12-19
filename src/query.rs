@@ -1,7 +1,9 @@
 //! Everything the UI asks the index for.
 
 use std::collections::hash_map::Entry;
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+mod calls;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -95,15 +97,6 @@ pub struct Site {
     pub text: String,
 }
 
-#[derive(Serialize)]
-pub struct Hop {
-    pub sym: Sym,
-    /// Pointer used to reach the next function, if any.
-    pub via: Option<Sym>,
-    pub line: Option<i64>,
-    pub file: Option<i64>,
-}
-
 pub struct Query<'a> {
     conn: &'a Connection,
     root: &'a Path,
@@ -180,122 +173,6 @@ impl<'a> Query<'a> {
             .optional()
     }
 
-    /// Functions a pointer slot may end up holding, following assignments
-    /// between slots (a field set from a parameter set from an argument...).
-    pub fn targets(&self, slot: i64) -> Result<Vec<i64>> {
-        self.resolve(vec![slot])
-    }
-
-    fn call_targets(&self, caller: i64, slot: i64) -> Result<Vec<i64>> {
-        let mut sites=self.conn.prepare_cached(
-            "SELECT DISTINCT receiver FROM occurrences WHERE container=?1 AND symbol=?2 AND role & 4 != 0")?;
-        let mut init = self
-            .conn
-            .prepare_cached("SELECT DISTINCT value FROM assigns WHERE slot=?1 AND container=?2")?;
-        let mut seeds = Vec::new();
-        for site in sites.query_map([caller, slot], |r| r.get::<_, Option<i64>>(0))? {
-            let Some(receiver) = site? else {
-                return self.targets(slot);
-            };
-            let before = seeds.len();
-            for row in init.query_map([slot, receiver], |r| r.get(0))? {
-                seeds.push(row?);
-            }
-            if seeds.len() == before {
-                return self.targets(slot);
-            }
-        }
-        self.resolve(seeds)
-    }
-
-    fn resolve(&self, seeds: Vec<i64>) -> Result<Vec<i64>> {
-        let mut seen = HashSet::new();
-        let mut queue = VecDeque::from(seeds);
-        let mut out = Vec::new();
-        while let Some(s) = queue.pop_front() {
-            if !seen.insert(s) {
-                continue;
-            }
-            match self.kind_of(s)? {
-                Some(Kind::Function) => out.push(s),
-                Some(k) if k.is_slot() => queue.extend(
-                    self.edges(s, EdgeKind::Holds, false)?
-                        .into_iter()
-                        .map(|e| e.0),
-                ),
-                _ => {}
-            }
-        }
-        Ok(out)
-    }
-
-    /// Breadth-first search over calls, independent of UI group limits.
-    /// A pointer assignment chain counts as one possible call, not N calls.
-    pub fn path(&self, from: i64, to: i64, indirect: bool) -> Result<Option<Vec<Hop>>> {
-        if self.kind_of(from)? != Some(Kind::Function) || self.kind_of(to)? != Some(Kind::Function)
-        {
-            return Ok(None);
-        }
-        let mut queue = VecDeque::from([from]);
-        let mut prev = HashMap::from([(from, (from, None))]);
-        while let Some(src) = queue.pop_front() {
-            if prev.contains_key(&to) {
-                break;
-            }
-            let mut visit = |dst, via| {
-                if let Entry::Vacant(e) = prev.entry(dst) {
-                    e.insert((src, via));
-                    queue.push_back(dst);
-                }
-            };
-            for (dst, _, _) in self.edges(src, EdgeKind::Call, false)? {
-                visit(dst, None);
-            }
-            if indirect {
-                for (slot, _, _) in self.edges(src, EdgeKind::CallVia, false)? {
-                    for dst in self.call_targets(src, slot)? {
-                        visit(dst, Some(slot));
-                    }
-                }
-            }
-        }
-        let mut path = Vec::new();
-        if prev.contains_key(&to) {
-            let mut site = self.conn.prepare_cached(
-                "SELECT file,line FROM occurrences
-                WHERE container=?1 AND symbol=?2 AND role & 4 != 0 ORDER BY file,start LIMIT 1",
-            )?;
-            let mut id = to;
-            let mut next = None;
-            let mut via = None;
-            loop {
-                let Some(sym) = self.sym(id)? else {
-                    return Ok(None);
-                };
-                let (file, line) = if let Some(target) = next {
-                    site.query_row([id, via.unwrap_or(target)], |r| Ok((r.get(0)?, r.get(1)?)))
-                        .optional()?
-                        .unwrap_or_default()
-                } else {
-                    (sym.file, sym.line)
-                };
-                path.push(Hop {
-                    sym,
-                    via: via.map(|s| self.sym(s)).transpose()?.flatten(),
-                    file,
-                    line,
-                });
-                if id == from {
-                    break;
-                }
-                next = Some(id);
-                (id, via) = prev[&id];
-            }
-            path.reverse();
-        }
-        Ok(Some(path))
-    }
-
     fn target_items(&self, targets: Vec<i64>) -> Result<Vec<Item>> {
         let syms = self.syms(targets.iter().copied())?;
         let mut items: Vec<Item> = targets
@@ -304,22 +181,6 @@ impl<'a> Query<'a> {
             .collect();
         sort_items(&mut items);
         Ok(items)
-    }
-
-    /// Slots that may hold `func`, directly or through other slots.
-    fn holders(&self, func: i64) -> Result<Vec<i64>> {
-        let mut seen = HashSet::from([func]);
-        let mut queue = VecDeque::from([func]);
-        let mut out = Vec::new();
-        while let Some(v) = queue.pop_front() {
-            for (slot, _, _) in self.edges(v, EdgeKind::Holds, true)? {
-                if seen.insert(slot) && out.len() < MAX_ITEMS {
-                    out.push(slot);
-                    queue.push_back(slot);
-                }
-            }
-        }
-        Ok(out)
     }
 
     pub fn neighborhood(&self, id: i64) -> Result<Option<Neighborhood>> {
@@ -447,17 +308,18 @@ impl<'a> Query<'a> {
             .push(self.plain("callers", "Called by", id, EdgeKind::Call, true)?);
 
         let mut indirect = Vec::new();
+        let mut walk = calls::Walk::new(self, true);
         for slot in self.holders(id)? {
             let Some(slot_sym) = self.sym(slot)? else {
                 continue;
             };
-            let edges = self.edges(slot, EdgeKind::CallVia, true)?;
-            for (caller, roles, count) in edges {
-                if !self.call_targets(caller, slot)?.contains(&id) {
+            for (caller, roles, _) in self.edges(slot, EdgeKind::CallVia, true)? {
+                let count = walk.matching(caller, slot, id)?.len();
+                if count == 0 {
                     continue;
                 }
                 if let Some(s) = self.sym(caller)? {
-                    let mut it = item(s, count, roles);
+                    let mut it = item(s, count as i64, roles);
                     it.via = Some(slot_sym.clone());
                     indirect.push(it);
                 }
@@ -487,7 +349,11 @@ impl<'a> Query<'a> {
         for (slot, roles, count) in self.edges(id, EdgeKind::CallVia, false)? {
             let Some(s) = self.sym(slot)? else { continue };
             let mut it = item(s, count, roles);
-            it.set_children(self.target_items(self.call_targets(id, slot)?)?);
+            let mut targets = HashSet::new();
+            for site in self.call_sites(id, slot)? {
+                targets.extend(walk.targets(site)?.iter().copied());
+            }
+            it.set_children(self.target_items(targets.into_iter().collect())?);
             via.push(it);
         }
         sort_items(&mut via);
@@ -754,9 +620,14 @@ impl<'a> Query<'a> {
 
     /// Where an edge happens in the source. `dst` may be a struct, in which
     /// case uses of any of its fields count.
-    pub fn sites(&self, src: i64, dst: i64, holds: bool) -> Result<Vec<Site>> {
+    pub fn sites(&self, src: i64, dst: i64, holds: bool, target: Option<i64>) -> Result<Vec<Site>> {
         let mut rows: Vec<(i64, i64, i64, i64, u16)> = Vec::new();
-        if holds {
+        if let Some(target) = target {
+            let mut walk = calls::Walk::new(self, true);
+            for site in walk.matching(src, dst, target)? {
+                rows.push((site.file, site.line, site.start, 0, role::CALL));
+            }
+        } else if holds {
             let mut st = self.conn.prepare_cached(
                 "SELECT DISTINCT file, line, start, 0, 0 FROM assigns WHERE slot = ?1 AND value = ?2 ORDER BY file, start LIMIT 500",
             )?;
@@ -1057,6 +928,24 @@ void via(void){left.run();}
 void callback(void (*cb)(void)){cb();}
 void loop(void){loop(); via();}
 void start(void){loop(); via(); callback(a);}
+void local(void){const struct ops *p=&left; p->run();}
+void chained(void){const struct ops *p=&left; const struct ops *q=p; (*q).run();}
+void same_slot(void){
+  left.run();
+  right.run();
+}
+void reassigned(int n){const struct ops *p=&left; if(n) p=&right; p->run();}
+void change(const struct ops **p);
+void escaped(void){const struct ops *p=&left; change(&p); p->run();}
+void local_table(void){const struct ops t={.run=b}; t.run();}
+void explicit_address(void){(&left)->run();}
+void unknown(const struct ops *p){p->run();}
+void mixed(const struct ops *p){
+  left.run();
+  p->run();
+}
+const struct ops empty={.run=0};
+void unset(void){if(empty.run) empty.run();}
 "#,
         )
         .unwrap();
@@ -1099,6 +988,53 @@ void start(void){loop(); via(); callback(a);}
         };
         assert_eq!(groups("state"), ["updates", "writers", "readers"]);
         assert_eq!(groups("ptr"), ["readers"]);
+        for name in ["local", "chained", "explicit_address"] {
+            assert!(route(name, "b", true).is_empty(), "{name} cannot call b");
+            assert_eq!(route(name, "a", true).len(), 2, "{name} calls a");
+        }
+        for name in ["unknown", "escaped", "reassigned"] {
+            for target in ["a", "b"] {
+                assert_eq!(
+                    route(name, target, true).len(),
+                    2,
+                    "{name} may call {target}"
+                );
+            }
+        }
+        assert!(route("local_table", "a", true).is_empty());
+        assert_eq!(route("local_table", "b", true).len(), 2);
+        assert!(route("unset", "a", true).is_empty());
+        assert_eq!(route("same_slot", "a", true)[0].line, Some(16));
+        assert_eq!(route("same_slot", "b", true)[0].line, Some(17));
+        assert_eq!(route("mixed", "b", true)[0].line, Some(27));
+        let path = route("chained", "a", true);
+        assert_eq!(path[0].receiver.as_ref().unwrap().name, "left");
+        assert_eq!(path[0].evidence.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&path).unwrap()[0]["evidence"][0]["line"],
+            5
+        );
+        let sites = q
+            .sites(id("same_slot"), id("run"), false, Some(id("b")))
+            .unwrap();
+        assert_eq!(sites.len(), 1);
+        assert_eq!(sites[0].line, 17);
+        let map = q.neighborhood(id("b")).unwrap().unwrap();
+        let callers = &map
+            .incoming
+            .iter()
+            .find(|g| g.key == "indirect_callers")
+            .unwrap()
+            .items;
+        assert!(!callers.iter().any(|i| i.sym.name == "local"));
+        assert_eq!(
+            callers
+                .iter()
+                .find(|i| i.sym.name == "same_slot")
+                .unwrap()
+                .n,
+            1
+        );
         drop(conn);
         let _ = std::fs::remove_dir_all(root);
     }

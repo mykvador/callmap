@@ -341,6 +341,19 @@ impl Cursor {
         }
     }
 
+    pub fn initializer(self) -> Option<Cursor> {
+        let c = Cursor(unsafe { clang_Cursor_getVarDeclInitializer(self.0) });
+        (!c.is_invalid()).then_some(c)
+    }
+
+    pub fn points_to_record(self) -> bool {
+        unsafe {
+            let ty = clang_getCanonicalType(clang_getCursorType(self.0));
+            ty.kind == CXType_Pointer
+                && clang_getCanonicalType(clang_getPointeeType(ty)).kind == CXType_Record
+        }
+    }
+
     pub fn const_record(self) -> bool {
         unsafe {
             let ty = clang_getCanonicalType(clang_getCursorType(self.0));

@@ -1351,3 +1351,12 @@ button:disabled {cursor:default}
   .inspect small {text-align:right}
   .graph .node .name {white-space:normal;overflow-wrap:anywhere}
 }
+
+.via {font-size:12px}
+.via summary {cursor:pointer;overflow-wrap:anywhere}
+.via summary span {margin-left:10px;text-decoration:underline;text-underline-offset:3px}
+.via p {margin:8px 0;color:var(--ink-2);font:13px/19px var(--sans)}
+.via button {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px;padding:9px 12px;
+  border:1px solid var(--rule);background:var(--panel);border-radius:6px;width:100%;margin:4px 0;overflow-wrap:anywhere}
+.via button:hover {border-color:var(--accent)}
+.via button span {color:var(--ink-2)}

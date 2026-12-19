@@ -278,7 +278,7 @@ async function showSites(edge, from, to, node) {
   const epoch = state.epoch;
   let list;
   try {
-    list = await api.sites(edge.src, edge.dst, edge.holds);
+    list = await api.sites(edge.src, edge.dst, edge.holds,edge.target);
   } catch (e) {
     failed(e);
     return;

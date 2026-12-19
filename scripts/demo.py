@@ -55,6 +55,12 @@ def snapshot(binary, project):
         """):
             key = f"sites?src={a}&dst={b}" + ("&holds" if kind == 3 else "")
             data[key] = get(key)
+        for caller, slot in db.execute("SELECT src,dst FROM edges WHERE kind=2"):
+            for target in functions.values():
+                key = f"sites?src={caller}&dst={slot}&target={target}"
+                sites = get(key)
+                if sites:
+                    data[key] = sites
         db.close()
         return data, "#/path/{}/{}/1".format(functions["main"], functions["on_event"])
     finally:

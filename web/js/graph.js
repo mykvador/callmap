@@ -8,7 +8,7 @@ import { access, basename, kindName, label, signature } from "./names.js";
  * @typedef {import("./api.js").Item} Item
  * @typedef {import("./api.js").Sym} Sym
  *
- * @typedef {{ src: number, dst: number, holds: boolean }} Edge
+ * @typedef {{ src: number, dst: number, holds: boolean, target?: number }} Edge
  * @typedef {{
  *   go: (id: number) => void,
  *   sites: (edge: Edge, from: Sym, to: Sym, node: HTMLElement) => void,
@@ -58,7 +58,7 @@ function edgeOf(group, incoming, center, item, parent) {
   }
   switch (group.key) {
     case "indirect_callers":
-      return item.via ? { src: id, dst: item.via.id, holds: false } : null;
+      return item.via ? { src: id, dst: item.via.id, target:center.id, holds: false } : null;
     case "stored":
       return { src: id, dst: center.id, holds: true };
     case "targets":

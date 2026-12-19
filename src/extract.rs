@@ -170,6 +170,8 @@ struct Extractor<'a> {
 
     bodies: Vec<Vec<(u32, u32, u32)>>,
     expansions: Vec<(usize, usize)>,
+    aliases: HashMap<u32, u32>,
+    table: u32,
 }
 
 pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
@@ -189,6 +191,8 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
         by_usr: HashMap::new(),
         bodies: Vec::new(),
         expansions: Vec::new(),
+        aliases: HashMap::new(),
+        table: NONE,
     };
 
     let deps = tu
@@ -215,6 +219,7 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
         }
     }
     x.attach_expansions();
+    x.bind_receivers();
 
     TuFacts {
         paths: x.paths,
@@ -327,7 +332,11 @@ impl Extractor<'_> {
             line: at.line,
             slot,
             value,
-            container,
+            container: if self.table == NONE {
+                container
+            } else {
+                self.table
+            },
         });
     }
 
@@ -658,6 +667,17 @@ impl Extractor<'_> {
         // A global's initializer belongs to the global, so tables of function
         // pointers show up as edges from the table.
         let container = if global { id } else { ctx.container };
+        let previous = self.table;
+        self.table = NONE;
+        if id != NONE && !global {
+            if c.const_record() {
+                self.table = id;
+            } else if c.points_to_record() && c.has_local_storage() {
+                if let Some(base) = c.initializer().and_then(|init| self.receiver(init)) {
+                    self.aliases.insert(id, base);
+                }
+            }
+        }
         for k in c.children() {
             match k.kind() {
                 CXCursor_TypeRef => self.walk(
@@ -676,6 +696,60 @@ impl Extractor<'_> {
                         role: role::READ,
                     },
                 ),
+            }
+        }
+        self.table = previous;
+    }
+
+    fn receiver(&mut self, expr: Cursor) -> Option<u32> {
+        let mut base = strip(expr)?;
+        while base.kind() == CXCursor_UnaryOperator
+            && matches!(
+                base.unary_op(),
+                CXUnaryOperator_AddrOf | CXUnaryOperator_Deref
+            )
+        {
+            base = strip(*base.children().first()?)?;
+        }
+        if base.kind() != CXCursor_DeclRefExpr {
+            return None;
+        }
+        let decl = base.referenced()?;
+        if decl.kind() != CXCursor_VarDecl {
+            return None;
+        }
+        let id = self.symbol(decl);
+        (id != NONE && (decl.const_record() || self.aliases.contains_key(&id))).then_some(id)
+    }
+
+    fn bind_receivers(&mut self) {
+        if self.aliases.is_empty() {
+            return;
+        }
+        // a write or an escaped address invalidates the whole alias chain
+        let mut unstable = HashSet::new();
+        for file in &self.files {
+            for o in &file.occurrences {
+                if o.role & (role::WRITE | role::ADDR) != 0 && self.aliases.contains_key(&o.symbol)
+                {
+                    unstable.insert(o.symbol);
+                }
+            }
+        }
+        for file in &mut self.files {
+            for o in &mut file.occurrences {
+                if o.receiver == NONE {
+                    continue;
+                }
+                let mut base = o.receiver;
+                while let Some(&next) = self.aliases.get(&base) {
+                    if unstable.contains(&base) {
+                        base = NONE;
+                        break;
+                    }
+                    base = next;
+                }
+                o.receiver = base;
             }
         }
     }
@@ -698,24 +772,10 @@ impl Extractor<'_> {
             }
             k if k.is_slot() => {
                 self.occur(loc, &name, id, ctx.role, ctx.container);
-                // A direct call on a named, immutable dispatch table
-                // can only use the initializer for that particular table.
                 if calling && kind == Kind::Field {
-                    let base = c
-                        .children()
-                        .first()
-                        .copied()
-                        .and_then(strip)
-                        .filter(|e| e.kind() == CXCursor_DeclRefExpr)
-                        .and_then(Cursor::referenced)
-                        .filter(|d| d.kind() == CXCursor_VarDecl && d.const_record());
-                    if let Some(d) = base {
-                        let receiver = self.symbol(d);
-                        if receiver != NONE && self.symbols[receiver as usize].kind == Kind::Global
-                        {
-                            if let Some(i) = self.slot_for(loc.file) {
-                                self.files[i].occurrences.last_mut().unwrap().receiver = receiver;
-                            }
+                    if let Some(receiver) = c.children().first().and_then(|e| self.receiver(*e)) {
+                        if let Some(i) = self.slot_for(loc.file) {
+                            self.files[i].occurrences.last_mut().unwrap().receiver = receiver;
                         }
                     }
                 }

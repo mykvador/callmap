@@ -179,7 +179,7 @@ fn api(
                 return Ok(None);
             };
             let sites = query
-                .sites(src, dst, q.contains_key("holds"))
+                .sites(src, dst, q.contains_key("holds"), id("target"))
                 .map_err(|e| e.to_string())?;
             Ok(Some(to_json(&sites)?))
         }

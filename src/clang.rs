@@ -160,7 +160,6 @@ pub struct Loc {
     pub file: File,
     pub offset: u32,
     pub line: u32,
-    pub col: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -326,8 +325,8 @@ impl Cursor {
 
 fn file_loc(loc: CXSourceLocation) -> Option<Loc> {
     let mut file = ptr::null_mut();
-    let (mut line, mut col, mut offset) = (0, 0, 0);
-    unsafe { clang_getFileLocation(loc, &mut file, &mut line, &mut col, &mut offset) };
+    let (mut line, mut offset) = (0, 0);
+    unsafe { clang_getFileLocation(loc, &mut file, &mut line, ptr::null_mut(), &mut offset) };
     if file.is_null() {
         return None;
     }
@@ -335,6 +334,5 @@ fn file_loc(loc: CXSourceLocation) -> Option<Loc> {
         file: File(file),
         offset,
         line,
-        col,
     })
 }

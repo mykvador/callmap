@@ -56,41 +56,69 @@ pub struct FileFacts {
 pub struct TuFacts {
     pub paths: Vec<String>,
     pub deps: Vec<u32>,
+    /// Guarded headers this unit had something to walk in, whether it got
+    /// to walk them or not.
+    pub reached: Vec<u32>,
     pub files: Vec<FileFacts>,
     pub symbols: Vec<Symbol>,
     pub errors: usize,
 }
 
 /// Which translation unit owns which file. A guarded header is walked once,
-/// by whichever unit reaches it first; everyone else skips it. Unguarded
+/// by one of the units that include it; everyone else skips it. Unguarded
 /// files (X-macro tables, .def files) can mean something different in each
 /// unit, so they never get here.
+///
+/// What a walk produces depends a little on the walker (`#ifdef`s on flags
+/// that differ between units, `__COUNTER__` names), so the owner is always
+/// the includer that sorts first, never the thread that got there first.
+/// A unit that sorts earlier takes a header over even after another one
+/// walked it; the writer then drops the loser's facts for it.
 pub struct Claims {
     owners: Mutex<HashMap<String, u32>>,
-    /// Headers held for the unit that walked them last time. What a walk
-    /// produces depends a little on the walker (__COUNTER__ names, for one),
-    /// so a reindex that let the fastest thread win would shuffle them.
-    reserved: HashMap<String, u32>,
+    /// Position of each unit in path order.
+    rank: HashMap<u32, u32>,
+    /// The earliest unit that includes a header and is not being parsed
+    /// again. Nobody later may take the header, or the result would differ
+    /// from a clean run.
+    floor: HashMap<String, u32>,
 }
 
 impl Claims {
-    pub fn new(taken: HashMap<String, u32>, reserved: HashMap<String, u32>) -> Claims {
+    pub fn new(
+        owners: HashMap<String, u32>,
+        rank: HashMap<u32, u32>,
+        floor: HashMap<String, u32>,
+    ) -> Claims {
         Claims {
-            owners: Mutex::new(taken),
-            reserved,
+            owners: Mutex::new(owners),
+            rank,
+            floor,
         }
     }
 
+    fn rank(&self, tu: u32) -> u32 {
+        self.rank.get(&tu).copied().unwrap_or(u32::MAX)
+    }
+
     fn claim(&self, path: &str, tu: u32) -> bool {
-        let mut owners = self.owners.lock().unwrap();
-        if let Some(&owner) = owners.get(path) {
-            return owner == tu;
-        }
-        if self.reserved.get(path).is_some_and(|&r| r != tu) {
+        let me = self.rank(tu);
+        if self.floor.get(path).is_some_and(|&f| f < me) {
             return false;
         }
-        owners.insert(path.to_owned(), tu);
-        true
+        let mut owners = self.owners.lock().unwrap();
+        match owners.get(path) {
+            Some(&owner) if owner == tu => true,
+            Some(&owner) if self.rank(owner) < me => false,
+            _ => {
+                owners.insert(path.to_owned(), tu);
+                true
+            }
+        }
+    }
+
+    pub fn owner(&self, path: &str) -> Option<u32> {
+        self.owners.lock().unwrap().get(path).copied()
     }
 }
 
@@ -129,6 +157,7 @@ struct Extractor<'a> {
     paths: Vec<String>,
     path_index: HashMap<usize, u32>,
     visit: HashMap<usize, Visit>,
+    reached: Vec<u32>,
     files: Vec<FileFacts>,
     sources: Vec<Option<Vec<u8>>>,
 
@@ -149,6 +178,7 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
         paths: Vec::new(),
         path_index: HashMap::new(),
         visit: HashMap::new(),
+        reached: Vec::new(),
         files: Vec::new(),
         sources: Vec::new(),
         symbols: Vec::new(),
@@ -186,6 +216,7 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
     TuFacts {
         paths: x.paths,
         deps,
+        reached: x.reached,
         files: x.files,
         symbols: x.symbols,
         errors: tu.error_count(),
@@ -220,8 +251,11 @@ impl Extractor<'_> {
         }
         let p = self.path_of(file);
         let shared = !self.tu.is_guarded(file);
-        let take = self.inside_root(file)
-            && (shared || self.claims.claim(&self.paths[p as usize], self.unit));
+        let inside = self.inside_root(file);
+        if inside && !shared {
+            self.reached.push(p);
+        }
+        let take = inside && (shared || self.claims.claim(&self.paths[p as usize], self.unit));
         let v = if take {
             self.files.push(FileFacts {
                 path: p,
@@ -342,32 +376,22 @@ impl Extractor<'_> {
             return NONE;
         }
         if let Some(&id) = self.by_usr.get(&usr) {
+            if kind == Kind::Param && preferred_name(&name, &self.symbols[id as usize].name) {
+                self.symbols[id as usize].name = name;
+            }
+            // The same symbol can first show up through a cursor that knows
+            // nothing of where it lives, such as a struct seen only as the
+            // type of a literal; take the place from a later one.
+            if self.symbols[id as usize].place.is_none() {
+                let (flags, place) = self.locate(c, kind);
+                let s = &mut self.symbols[id as usize];
+                s.flags |= flags;
+                s.place = place;
+            }
             return id;
         }
 
-        let def = match kind {
-            // A parameter's home is the function definition, not whichever
-            // prototype happened to be seen first.
-            Kind::Param => param_in_definition(c),
-            _ => c.definition(),
-        };
-        let anchor = def.unwrap_or(c);
-        let mut flags = 0;
-        if def.is_some() {
-            flags |= flag::DEFINED;
-        }
-        if matches!(kind, Kind::Function | Kind::Global) && anchor.is_static() {
-            flags |= flag::STATIC;
-        }
-        if kind == Kind::Macro && c.is_macro_function_like() {
-            flags |= flag::FUNCTION_LIKE;
-        }
-        let place = anchor.location().map(|l| {
-            if !self.inside_root(l.file) {
-                flags |= flag::EXTERNAL;
-            }
-            (self.path_of(l.file), l.line, l.col)
-        });
+        let (flags, place) = self.locate(c, kind);
         let ty = match kind {
             Kind::Function | Kind::Field | Kind::Global | Kind::Param | Kind::Local => {
                 c.type_spelling()
@@ -390,20 +414,50 @@ impl Extractor<'_> {
         id
     }
 
+    fn locate(&mut self, c: Cursor, kind: Kind) -> (u8, Option<(u32, u32, u32)>) {
+        let def = match kind {
+            // A parameter's home is the function definition, not whichever
+            // prototype happened to be seen first.
+            Kind::Param => param_in_definition(c),
+            _ => c.definition(),
+        };
+        let anchor = def.unwrap_or(c);
+        let mut flags = 0;
+        if def.is_some() {
+            flags |= flag::DEFINED;
+        }
+        if matches!(kind, Kind::Function | Kind::Global) && anchor.is_static() {
+            flags |= flag::STATIC;
+        }
+        if kind == Kind::Macro && anchor.is_macro_function_like() {
+            flags |= flag::FUNCTION_LIKE;
+        }
+        let place = anchor.location().map(|l| {
+            if !self.inside_root(l.file) {
+                flags |= flag::EXTERNAL;
+            }
+            (self.path_of(l.file), l.line, l.offset)
+        });
+        (flags, place)
+    }
+
     fn param_slot(&mut self, func: u32, index: u32, decl: Cursor) -> u32 {
         let usr = param_usr(&self.symbols[func as usize].usr, index);
-        if let Some(&id) = self.by_usr.get(&usr) {
-            return id;
-        }
         let arg = (index < decl.arg_count().max(0) as u32).then(|| decl.arg(index));
         let name = arg
             .map(|a| a.spelling())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| format!("arg{}", index + 1));
+        if let Some(&id) = self.by_usr.get(&usr) {
+            if preferred_name(&name, &self.symbols[id as usize].name) {
+                self.symbols[id as usize].name = name;
+            }
+            return id;
+        }
         let ty = arg.map(|a| a.type_spelling()).unwrap_or_default();
         let place = arg
             .and_then(|a| a.location())
-            .map(|l| (self.path_of(l.file), l.line, l.col));
+            .map(|l| (self.path_of(l.file), l.line, l.offset));
         let id = self.symbols.len() as u32;
         self.symbols.push(Symbol {
             usr: usr.clone(),
@@ -441,7 +495,17 @@ impl Extractor<'_> {
             CXCursor_FunctionDecl => self.function(c),
             CXCursor_StructDecl | CXCursor_UnionDecl | CXCursor_EnumDecl => {
                 let id = self.declare(c, ctx.container);
-                let inner = if id != NONE { id } else { ctx.container };
+                // A nameless struct inside a function, typically the element
+                // type of a lookup table, says nothing on its own; what its
+                // initializers use belongs to the function.
+                let in_function = ctx.container != NONE
+                    && self.symbols[ctx.container as usize].kind == Kind::Function;
+                let nameless = id != NONE && self.symbols[id as usize].name.is_empty();
+                let inner = if id == NONE || (in_function && nameless) {
+                    ctx.container
+                } else {
+                    id
+                };
                 for k in c.children() {
                     self.walk(
                         k,
@@ -816,7 +880,7 @@ impl Extractor<'_> {
             parent: NONE,
             flags,
             ty: String::new(),
-            place: Some((p, 1, 1)),
+            place: Some((p, 1, 0)),
         });
         self.by_usr.insert(usr, id);
         id
@@ -870,6 +934,17 @@ fn param_in_definition(c: Cursor) -> Option<Cursor> {
     let def = func.definition()?;
     let i = (0..func.arg_count().max(0) as u32).find(|&i| func.arg(i).same(c))?;
     (i < def.arg_count().max(0) as u32).then(|| def.arg(i))
+}
+
+/// A prototype and a definition can name a parameter differently; any real
+/// name beats the `argN` made up for an unnamed one, then the smaller wins,
+/// so the answer does not depend on which declaration was seen first.
+pub fn preferred_name(new: &str, old: &str) -> bool {
+    let made_up = |n: &str| {
+        n.strip_prefix("arg")
+            .is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()))
+    };
+    (made_up(old), old) > (made_up(new), new)
 }
 
 fn param_usr(func_usr: &str, index: u32) -> String {

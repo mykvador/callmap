@@ -48,10 +48,11 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     let conn = db::open_rw(&opts.db).map_err(|e| format!("{}: {e}", opts.db.display()))?;
     let sql = |e: rusqlite::Error| e.to_string();
 
-    let (mut jobs, mut reserved, wiped) = plan(&conn, &units).map_err(sql)?;
+    let (mut jobs, wiped) = plan(&conn, &units).map_err(sql)?;
     let mut reindexed = 0;
     let mut failed = Vec::new();
     let mut with_errors = 0;
+    let mut parsed = Vec::new();
     let mut progress = Progress::new(jobs.len(), opts.verbose);
     // A header whose owner stopped including it (or vanished) would sit
     // unwalked forever; hand it to some unit that still includes it.
@@ -60,8 +61,8 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
             break;
         }
         reindexed += jobs.len();
-        let taken = claimed(&conn).map_err(sql)?;
-        let claims = Claims::new(taken, std::mem::take(&mut reserved));
+        parsed.extend(jobs.iter().map(|j| j.id));
+        let claims = claims(&conn).map_err(sql)?;
         let round = parse(&lib, &conn, &jobs, claims, opts, &mut progress).map_err(sql)?;
         failed.extend(round.failed);
         with_errors += round.with_errors;
@@ -74,12 +75,19 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         if wiped {
             conn.execute_batch("BEGIN")?;
             db::collect_garbage(&conn)?;
+            db::place_symbols(&conn, &parsed, parsed.len() >= units.len())?;
             db::rebuild_edges(&conn)?;
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?1), ('clang', ?2)",
                 params![opts.root.display().to_string(), clang::version()],
             )?;
-            conn.execute_batch("COMMIT; ANALYZE; PRAGMA wal_checkpoint(TRUNCATE);")?;
+            conn.execute_batch("COMMIT")?;
+            // Statistics barely move when a few files change, and gathering
+            // them costs seconds on a big tree.
+            if parsed.len() * 10 >= units.len() {
+                conn.execute_batch("ANALYZE")?;
+            }
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)")?;
         }
         let edges =
             conn.query_row("SELECT count(*) FROM edges", [], |r| r.get::<_, i64>(0))? as usize;
@@ -163,7 +171,7 @@ fn parse(
                     if facts.errors > 0 {
                         round.with_errors += 1;
                     }
-                    writer.write(unit, &facts)?;
+                    writer.write(unit, &facts, &claims)?;
                     let path = jobs.iter().find(|j| j.id == unit).map(|j| j.file.as_path());
                     progress.tick(path, &opts.root);
                 }
@@ -184,10 +192,7 @@ fn parse(
 
 /// Work out which units need parsing again and wipe what they produced
 /// last time.
-fn plan(
-    conn: &Connection,
-    units: &[Unit],
-) -> rusqlite::Result<(Vec<Job>, HashMap<String, u32>, bool)> {
+fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<(Vec<Job>, bool)> {
     conn.execute_batch("BEGIN")?;
 
     let mut known: HashMap<(String, String), i64> = HashMap::new();
@@ -255,16 +260,6 @@ fn plan(
         .copied()
         .filter(|id| !live.contains(id))
         .collect();
-    let mut reserved = HashMap::new();
-    {
-        let mut st = conn.prepare("SELECT path, owner FROM files WHERE owner IS NOT NULL")?;
-        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-            let (path, owner) = row?;
-            if dirty.contains(&owner) {
-                reserved.insert(path, owner as u32);
-            }
-        }
-    }
     dirty.extend(&gone);
 
     wipe(conn, &dirty)?;
@@ -273,11 +268,10 @@ fn plan(
     }
     conn.execute_batch("COMMIT")?;
 
-    // Big files first: the longest units start early and the tail stays short.
-    jobs.sort_by_cached_key(|j| {
-        std::cmp::Reverse(std::fs::metadata(&j.file).map_or(0, |m| m.len()))
-    });
-    Ok((jobs, reserved, !dirty.is_empty()))
+    // In the order that decides header ownership, so a header is usually
+    // walked by its owner first and seldom taken over.
+    jobs.sort_by_cached_key(|j| (j.file.display().to_string(), j.args.join("\u{1f}")));
+    Ok((jobs, !dirty.is_empty()))
 }
 
 fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
@@ -305,36 +299,87 @@ fn wipe(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<()> {
         conn.execute("UPDATE files SET owner = NULL WHERE owner = ?1", [u])?;
         conn.execute("DELETE FROM unit_deps WHERE unit = ?1", [u])?;
     }
+    // A unit that stays and has the place's file in front of it, either
+    // walking it or including it, shows the file has not changed, so the
+    // place it saw still holds. Clearing it would lose places that only
+    // such units can see, like a static inline function defined in a
+    // header under a flag only some units set.
     for f in &unplace {
         conn.execute(
-            "UPDATE symbols SET file = NULL, line = NULL, col = NULL, flags = flags & ?2 WHERE file = ?1",
+            "UPDATE symbols SET file = NULL, line = NULL, start = NULL, flags = flags & ?2
+             WHERE file = ?1
+               AND NOT EXISTS (
+                   SELECT 1 FROM occurrences o
+                   WHERE o.symbol = symbols.id AND (o.file = ?1 OR EXISTS (
+                       SELECT 1 FROM unit_deps d WHERE d.unit = o.unit AND d.file = ?1)))
+               AND NOT EXISTS (
+                   SELECT 1 FROM symbols m JOIN occurrences o ON o.symbol = m.id
+                   WHERE m.parent = symbols.id AND (o.file = ?1 OR EXISTS (
+                       SELECT 1 FROM unit_deps d WHERE d.unit = o.unit AND d.file = ?1)))",
             params![f, (!flag::DEFINED) as i64],
         )?;
     }
     Ok(())
 }
 
-fn claimed(conn: &Connection) -> rusqlite::Result<HashMap<String, u32>> {
+/// Units in path order, the order that decides who owns a header.
+fn ranks(conn: &Connection) -> rusqlite::Result<HashMap<u32, u32>> {
+    let mut st = conn.prepare("SELECT id FROM units ORDER BY file, args")?;
+    let ids = st.query_map([], |r| r.get::<_, i64>(0))?;
+    let mut rank = HashMap::new();
+    for (i, id) in ids.enumerate() {
+        rank.insert(id? as u32, i as u32);
+    }
+    Ok(rank)
+}
+
+/// Claims as they stand between rounds: owners left in the database, and for
+/// every header the earliest unit that includes it and keeps its facts.
+fn claims(conn: &Connection) -> rusqlite::Result<Claims> {
+    let rank = ranks(conn)?;
     let mut st = conn.prepare("SELECT path, owner FROM files WHERE owner IS NOT NULL")?;
-    st.query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32)))?
-        .collect()
+    let owners = st
+        .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut floor: HashMap<String, u32> = HashMap::new();
+    let mut st = conn.prepare(
+        "SELECT f.path, d.unit FROM unit_deps d JOIN files f ON f.id = d.file
+         WHERE d.reached = 1 AND f.shared IS NOT 1",
+    )?;
+    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+        let (path, unit) = row?;
+        let r = rank.get(&(unit as u32)).copied().unwrap_or(u32::MAX);
+        floor
+            .entry(path)
+            .and_modify(|f| *f = (*f).min(r))
+            .or_insert(r);
+    }
+    Ok(Claims::new(owners, rank, floor))
 }
 
 /// Guarded headers that were walked once but have no owner now. For each,
-/// pick a unit that still includes it and queue that unit for a full reparse.
+/// pick the first unit that still includes it and queue it for a full reparse.
 fn adopt_orphans(conn: &Connection, units: &[Unit], root: &Path) -> rusqlite::Result<Vec<Job>> {
-    let picked: HashSet<i64> = {
+    let rank = ranks(conn)?;
+    let mut first: HashMap<String, (u32, i64)> = HashMap::new();
+    {
         let mut st = conn.prepare(
-            "SELECT f.path, min(d.unit) FROM files f JOIN unit_deps d ON d.file = f.id
-             WHERE f.shared = 0 AND f.owner IS NULL GROUP BY f.id",
+            "SELECT f.path, d.unit FROM files f JOIN unit_deps d ON d.file = f.id
+             WHERE d.reached = 1 AND f.shared = 0 AND f.owner IS NULL",
         )?;
-        st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?
-            .filter_map(|r| match r {
-                Ok((path, unit)) => Path::new(&path).starts_with(root).then_some(Ok(unit)),
-                Err(e) => Some(Err(e)),
-            })
-            .collect::<rusqlite::Result<_>>()?
-    };
+        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
+            let (path, unit) = row?;
+            if !Path::new(&path).starts_with(root) {
+                continue;
+            }
+            let r = rank.get(&(unit as u32)).copied().unwrap_or(u32::MAX);
+            let e = first.entry(path).or_insert((r, unit));
+            if r < e.0 {
+                *e = (r, unit);
+            }
+        }
+    }
+    let picked: HashSet<i64> = first.into_values().map(|(_, unit)| unit).collect();
     if picked.is_empty() {
         return Ok(Vec::new());
     }

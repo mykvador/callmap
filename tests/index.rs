@@ -147,3 +147,26 @@ fn source_files_stay_in_the_index() {
     assert_eq!(dangling, 0);
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn definitions_move_with_their_file() {
+    let root = copy_fixture("devices", "moved");
+    index(&root);
+    let line = |root: &Path| -> i64 {
+        Connection::open(root.join(".callmap/index.db"))
+            .unwrap()
+            .query_row(
+                "SELECT line FROM symbols WHERE name = 'disk_open' AND kind = 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    let before = line(&root);
+    let disk = root.join("disk.c");
+    let text = std::fs::read_to_string(&disk).unwrap();
+    std::fs::write(&disk, format!("\n\n\n{text}")).unwrap();
+    index(&root);
+    assert_eq!(line(&root), before + 3);
+    let _ = std::fs::remove_dir_all(root);
+}

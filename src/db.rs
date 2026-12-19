@@ -1,14 +1,15 @@
 use std::collections::{HashMap, HashSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
-use crate::extract::{NONE, TuFacts};
-use crate::model::{EdgeKind, Kind, flag};
+use crate::extract::{Claims, NONE, TuFacts, preferred_name};
+use crate::model::{EdgeKind, Kind, flag, role};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 4;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -30,6 +31,8 @@ CREATE TABLE IF NOT EXISTS units (
 CREATE TABLE IF NOT EXISTS unit_deps (
     unit INTEGER NOT NULL,
     file INTEGER NOT NULL,
+    -- had code to walk in a guarded header, so takes part in owning it
+    reached INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (unit, file)
 ) WITHOUT ROWID;
 CREATE TABLE IF NOT EXISTS symbols (
@@ -42,7 +45,7 @@ CREATE TABLE IF NOT EXISTS symbols (
     type TEXT NOT NULL DEFAULT '',
     file INTEGER,
     line INTEGER,
-    col INTEGER
+    start INTEGER
 );
 CREATE INDEX IF NOT EXISTS symbols_parent ON symbols (parent);
 CREATE INDEX IF NOT EXISTS symbols_file ON symbols (file);
@@ -129,6 +132,16 @@ struct Stored {
     id: i64,
     rank: u8,
     place: Option<(i64, u32, u32)>,
+    /// Hash of the stored name. One symbol can be spelled two ways, like a
+    /// parameter renamed between prototypes; see `preferred_name`.
+    name: u64,
+    external: bool,
+}
+
+fn name_hash(name: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    name.hash(&mut h);
+    h.finish()
 }
 
 fn place_rank(defined: bool, placed: bool) -> u8 {
@@ -150,19 +163,29 @@ impl<'c> Writer<'c> {
             files.insert(p, id);
         }
         let mut symbols = HashMap::new();
-        let mut st =
-            conn.prepare("SELECT usr, id, flags & ?1 != 0, file, line, col FROM symbols")?;
-        for row in st.query_map([flag::DEFINED], |r| {
+        let mut st = conn.prepare("SELECT usr, id, flags, file, line, start, name FROM symbols")?;
+        for row in st.query_map([], |r| {
             let file: Option<i64> = r.get(3)?;
             let place = match file {
                 Some(f) => Some((f, r.get(4)?, r.get(5)?)),
                 None => None,
             };
-            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, place))
+            let name = name_hash(&r.get::<_, String>(6)?);
+            Ok((r.get::<_, String>(0)?, r.get(1)?, r.get(2)?, place, name))
         })? {
-            let (usr, id, defined, place) = row?;
-            let rank = place_rank(defined, place.is_some());
-            symbols.insert(usr, Stored { id, rank, place });
+            let (usr, id, flags, place, name): (String, i64, u8, _, u64) = row?;
+            let rank = place_rank(flags & flag::DEFINED != 0, place.is_some());
+            let external = flags & flag::EXTERNAL != 0;
+            symbols.insert(
+                usr,
+                Stored {
+                    id,
+                    rank,
+                    place,
+                    name,
+                    external,
+                },
+            );
         }
         Ok(Writer {
             conn,
@@ -196,7 +219,7 @@ impl<'c> Writer<'c> {
         }
     }
 
-    pub fn write(&mut self, unit: i64, facts: &TuFacts) -> Result<()> {
+    pub fn write(&mut self, unit: i64, facts: &TuFacts, claims: &Claims) -> Result<()> {
         let mut paths = Vec::with_capacity(facts.paths.len());
         for p in &facts.paths {
             paths.push(self.file_id(p)?);
@@ -204,35 +227,64 @@ impl<'c> Writer<'c> {
 
         let mut ids = vec![0i64; facts.symbols.len()];
         let mut insert = self.conn.prepare_cached(
-            "INSERT INTO symbols (usr, name, kind, parent, flags, type, file, line, col)
+            "INSERT INTO symbols (usr, name, kind, parent, flags, type, file, line, start)
              VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, ?8)",
         )?;
         let mut update = self.conn.prepare_cached(
-            "UPDATE symbols SET flags = ?2, type = ?3, file = ?4, line = ?5, col = ?6 WHERE id = ?1",
+            "UPDATE symbols SET flags = ?2 | (flags & ?7), type = ?3, file = ?4, line = ?5, start = ?6
+             WHERE id = ?1",
         )?;
+        let mut rename = self
+            .conn
+            .prepare_cached("UPDATE symbols SET name = ?2 WHERE id = ?1")?;
         for (i, s) in facts.symbols.iter().enumerate() {
             let rank = place_rank(s.flags & flag::DEFINED != 0, s.place.is_some());
             let place = s.place.map(|(p, l, c)| (paths[p as usize], l, c));
-            let (file, line, col) = match place {
+            let (file, line, start) = match place {
                 Some((f, l, c)) => (Some(f), Some(l), Some(c)),
                 None => (None, None, None),
             };
             match self.symbols.get(&s.usr).copied() {
-                Some(stored) => {
+                Some(mut stored) => {
                     ids[i] = stored.id;
                     if rank > stored.rank
                         || (rank == stored.rank && self.earlier(place, stored.place))
                     {
-                        update.execute(params![stored.id, s.flags, s.ty, file, line, col])?;
-                        self.symbols.insert(
-                            s.usr.clone(),
-                            Stored {
-                                id: stored.id,
-                                rank,
-                                place,
-                            },
-                        );
+                        update.execute(params![
+                            stored.id,
+                            s.flags,
+                            s.ty,
+                            file,
+                            line,
+                            start,
+                            flag::EXTERNAL
+                        ])?;
+                        stored.rank = rank;
+                        stored.place = place;
                     }
+                    // Seen declared outside the tree by any unit stays that
+                    // way, whichever unit happens to win the place.
+                    if s.flags & flag::EXTERNAL != 0 && !stored.external {
+                        self.conn.execute(
+                            "UPDATE symbols SET flags = flags | ?2 WHERE id = ?1",
+                            params![stored.id, flag::EXTERNAL],
+                        )?;
+                        stored.external = true;
+                    }
+                    if s.kind == Kind::Param && name_hash(&s.name) != stored.name {
+                        let now: String = self.conn.query_row(
+                            "SELECT name FROM symbols WHERE id = ?1",
+                            [stored.id],
+                            |r| r.get(0),
+                        )?;
+                        if preferred_name(&s.name, &now) {
+                            rename.execute(params![stored.id, s.name])?;
+                            stored.name = name_hash(&s.name);
+                        } else {
+                            stored.name = name_hash(&now);
+                        }
+                    }
+                    self.symbols.insert(s.usr.clone(), stored);
                 }
                 None => {
                     insert.execute(params![
@@ -243,12 +295,21 @@ impl<'c> Writer<'c> {
                         s.ty,
                         file,
                         line,
-                        col
+                        start
                     ])?;
                     let id = self.conn.last_insert_rowid();
                     ids[i] = id;
-                    self.symbols
-                        .insert(s.usr.clone(), Stored { id, rank, place });
+                    let name = name_hash(&s.name);
+                    self.symbols.insert(
+                        s.usr.clone(),
+                        Stored {
+                            id,
+                            rank,
+                            place,
+                            name,
+                            external: s.flags & flag::EXTERNAL != 0,
+                        },
+                    );
                 }
             }
         }
@@ -273,8 +334,28 @@ impl<'c> Writer<'c> {
         let mut own = self
             .conn
             .prepare_cached("UPDATE files SET owner = ?2, shared = ?3 WHERE id = ?1")?;
+        let mut taken = self.conn.prepare_cached(
+            "SELECT owner FROM files WHERE id = ?1 AND owner IS NOT NULL AND owner != ?2",
+        )?;
         for f in &facts.files {
             let file = paths[f.path as usize];
+            if !f.shared {
+                // An earlier unit took the header after this one walked it.
+                if claims.owner(&facts.paths[f.path as usize]) != Some(unit as u32) {
+                    continue;
+                }
+                let loser: Option<i64> = taken.query_row([file, unit], |r| r.get(0)).optional()?;
+                if let Some(loser) = loser {
+                    self.conn.execute(
+                        "DELETE FROM occurrences WHERE unit = ?1 AND file = ?2",
+                        [loser, file],
+                    )?;
+                    self.conn.execute(
+                        "DELETE FROM assigns WHERE unit = ?1 AND file = ?2",
+                        [loser, file],
+                    )?;
+                }
+            }
             own.execute(params![file, (!f.shared).then_some(unit), f.shared])?;
             for o in &f.occurrences {
                 if o.symbol == NONE {
@@ -304,11 +385,11 @@ impl<'c> Writer<'c> {
             }
         }
 
-        let mut dep = self
-            .conn
-            .prepare_cached("INSERT OR IGNORE INTO unit_deps (unit, file) VALUES (?1, ?2)")?;
+        let mut dep = self.conn.prepare_cached(
+            "INSERT OR IGNORE INTO unit_deps (unit, file, reached) VALUES (?1, ?2, ?3)",
+        )?;
         for &d in &facts.deps {
-            dep.execute(params![unit, paths[d as usize]])?;
+            dep.execute(params![unit, paths[d as usize], facts.reached.contains(&d)])?;
         }
         self.conn.execute(
             "UPDATE units SET errors = ?2 WHERE id = ?1",
@@ -355,7 +436,7 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
         .prepare("SELECT id FROM files WHERE shared = 1")?
         .query_map([], |r| r.get(0))?
         .collect::<Result<_>>()?;
-    let mut seen: HashSet<(i64, i64, i64, u16)> = HashSet::new();
+    let mut seen: HashSet<(i64, i64, i64, i64, u16)> = HashSet::new();
 
     let mut edges: HashMap<(i64, i64, EdgeKind), (u16, u32)> = HashMap::new();
     {
@@ -368,7 +449,7 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
             let dst: i64 = r.get(1)?;
             let role: u16 = r.get(2)?;
             let file: i64 = r.get(3)?;
-            if shared.contains(&file) && !seen.insert((file, r.get(4)?, dst, role)) {
+            if shared.contains(&file) && !seen.insert((file, r.get(4)?, src, dst, role)) {
                 continue;
             }
             let Some(&kind) = kinds.get(&dst) else {
@@ -410,6 +491,52 @@ pub fn rebuild_edges(conn: &Connection) -> Result<usize> {
         ins.execute(params![src, dst, *kind as u8, roles, n])?;
     }
     Ok(edges.len())
+}
+
+/// Puts every symbol declared inside the tree at its first definition, or
+/// its first declaration if it has none, in path order. The writer already
+/// picks places as units come in, but which units walked a header can shift
+/// during a run; the occurrences left at the end are the settled answer.
+pub fn place_symbols(conn: &Connection, parsed: &[i64], everything: bool) -> Result<usize> {
+    let from = if everything {
+        "occurrences o"
+    } else {
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS touched (symbol INTEGER PRIMARY KEY);
+             DELETE FROM touched;",
+        )?;
+        let mut st = conn.prepare_cached(
+            "INSERT OR IGNORE INTO touched SELECT symbol FROM occurrences WHERE unit = ?1",
+        )?;
+        for u in parsed {
+            st.execute([u])?;
+        }
+        "touched t JOIN occurrences o ON o.symbol = t.symbol"
+    };
+    conn.execute(
+        &format!(
+            "WITH first AS (
+                 SELECT o.symbol, o.file, o.line, o.start, o.role & ?1 != 0 AS defined,
+                        row_number() OVER (
+                            PARTITION BY o.symbol
+                            ORDER BY o.role & ?1 = 0, f.path, o.start
+                        ) AS n
+                 FROM {from} JOIN files f ON f.id = o.file
+                 WHERE o.role & ?2 != 0
+             )
+             UPDATE symbols SET
+                 file = first.file, line = first.line, start = first.start,
+                 flags = CASE WHEN first.defined THEN flags | ?3 ELSE flags & ?4 END
+             FROM first
+             WHERE first.symbol = symbols.id AND first.n = 1"
+        ),
+        params![
+            role::DEF,
+            role::DEF | role::DECL,
+            flag::DEFINED,
+            (!flag::DEFINED) as i64
+        ],
+    )
 }
 
 /// Drop symbols nothing points at any more, e.g. after a file was edited.

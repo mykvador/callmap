@@ -498,7 +498,7 @@ impl<'a> Query<'a> {
 
     fn children_of(&self, id: i64) -> Result<Vec<i64>> {
         let mut st = self.conn.prepare_cached(
-            "SELECT id FROM symbols WHERE parent = ?1 AND kind IN (?2, ?3) ORDER BY line, col",
+            "SELECT id FROM symbols WHERE parent = ?1 AND kind IN (?2, ?3) ORDER BY line, start",
         )?;
         let rows = st.query_map(
             params![id, Kind::Field as u8, Kind::Enumerator as u8],

@@ -31,6 +31,18 @@ pub struct Summary {
     pub occurrences: i64,
     pub edges: usize,
     pub elapsed: Duration,
+    pub timings: Timings,
+}
+
+#[derive(Default, serde::Serialize)]
+pub struct Timings {
+    plan: f64,
+    parse: f64,
+    ownership: f64,
+    reconcile: f64,
+    symbols: f64,
+    edges: f64,
+    commit: f64,
 }
 
 struct Job {
@@ -53,11 +65,16 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     conn.execute_batch(
         "BEGIN IMMEDIATE;
         CREATE TEMP TABLE touched(symbol INTEGER PRIMARY KEY);
+        CREATE TEMP TABLE placed(symbol INTEGER PRIMARY KEY);
         CREATE TEMP TABLE sources(id INTEGER PRIMARY KEY);
         CREATE TEMP TABLE changed(id INTEGER PRIMARY KEY);",
     )
     .map_err(sql)?;
     let (mut jobs, wiped) = plan(&conn, &units).map_err(sql)?;
+    let mut timings = Timings {
+        plan: started.elapsed().as_secs_f64(),
+        ..Timings::default()
+    };
     let full = jobs.len() == units.len();
     let mut reindexed = 0;
     let mut ambiguous: HashSet<(u8, String)> = serde_json::from_str(
@@ -77,12 +94,14 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     if wiped {
         loop {
             if jobs.is_empty() {
+                let now = Instant::now();
                 if !full {
                     for &unit in &parsed {
                         db::touch(&conn, unit).map_err(sql)?;
                     }
                 }
                 jobs = reconcile_definitions(&conn, &mut ambiguous, full).map_err(sql)?;
+                timings.reconcile += now.elapsed().as_secs_f64();
                 if jobs.is_empty() {
                     break;
                 }
@@ -94,17 +113,23 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
             }
             reindexed += jobs.len();
             parsed.extend(jobs.iter().map(|j| j.id));
+            let now = Instant::now();
             let mut claims = claims(&conn).map_err(sql)?;
             claims.ambiguous.clone_from(&ambiguous);
+            timings.ownership += now.elapsed().as_secs_f64();
+            let now = Instant::now();
             let round = parse(&lib, &conn, &jobs, claims, opts, &mut progress).map_err(sql)?;
+            timings.parse += now.elapsed().as_secs_f64();
             failed.extend(round.failed);
+            let now = Instant::now();
             jobs = adopt_orphans(&conn, &opts.root).map_err(sql)?;
+            timings.ownership += now.elapsed().as_secs_f64();
             progress.total += jobs.len();
         }
     }
     progress.finish();
 
-    let finish = || -> rusqlite::Result<(usize, i64, i64)> {
+    let mut finish = || -> rusqlite::Result<(usize, i64, i64)> {
         conn.execute("INSERT OR IGNORE INTO meta(key,value) VALUES ('generation',lower(hex(randomblob(12))))",[])?;
         let commands = opts
             .compdb
@@ -114,14 +139,19 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         conn.execute("INSERT INTO meta(key,value) VALUES('compdb',?1)
                       ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",[commands])?;
         if wiped {
+            let now = Instant::now();
             db::collect_garbage(&conn, full)?;
             db::place_symbols(&conn, full)?;
+            timings.symbols = now.elapsed().as_secs_f64();
+            let now = Instant::now();
             db::rebuild_edges(&conn, full)?;
+            timings.edges = now.elapsed().as_secs_f64();
             conn.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('root', ?1), ('clang', ?2)",
                 params![opts.root.display().to_string(), clang::version()],
             )?;
         }
+        let now = Instant::now();
         let occurrences = db::reference_count(&conn, full)?;
         conn.execute_batch("COMMIT")?;
         if wiped {
@@ -133,6 +163,7 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         let edges =
             conn.query_row("SELECT count(*) FROM edges", [], |r| r.get::<_, i64>(0))? as usize;
         let symbols = conn.query_row("SELECT count(*) FROM symbols", [], |r| r.get(0))?;
+        timings.commit = now.elapsed().as_secs_f64();
         Ok((edges, symbols, occurrences))
     };
     let (edges, symbols, occurrences) = finish().map_err(sql)?;
@@ -152,6 +183,7 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         occurrences,
         edges,
         elapsed: started.elapsed(),
+        timings,
     })
 }
 
@@ -390,7 +422,7 @@ fn reconcile_definitions(
     let mut current = if full { HashSet::new() } else { old.clone() };
     if !full {
         let mut st = conn.prepare(
-            "SELECT DISTINCT s.kind,s.name FROM touched t CROSS JOIN symbols s
+            "SELECT DISTINCT s.kind,s.name FROM placed t CROSS JOIN symbols s
             WHERE t.symbol=s.id AND s.kind IN (1,8) AND s.flags & 1=0",
         )?;
         let mut check = conn.prepare(
@@ -449,52 +481,42 @@ fn ranks(conn: &Connection) -> rusqlite::Result<HashMap<u32, u32>> {
     Ok(rank)
 }
 
+fn unowned_headers(conn: &Connection) -> rusqlite::Result<HashMap<String, u32>> {
+    let mut stmt = conn.prepare(
+        "SELECT f.path, (
+           SELECT u.id FROM unit_deps d JOIN units u ON u.id=d.unit
+           WHERE d.file=f.id AND d.reached=1 ORDER BY u.file,u.args LIMIT 1
+         ) FROM files f WHERE f.owner IS NULL AND f.shared=0",
+    )?;
+    let mut result = HashMap::new();
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        if let Some(unit) = row.get::<_, Option<i64>>(1)? {
+            result.insert(row.get(0)?, unit as u32);
+        }
+    }
+    Ok(result)
+}
+
 fn claims(conn: &Connection) -> rusqlite::Result<Claims> {
     let rank = ranks(conn)?;
     let mut st = conn.prepare("SELECT path, owner FROM files WHERE owner IS NOT NULL")?;
     let owners = st
         .query_map([], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u32)))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut floor: HashMap<String, u32> = HashMap::new();
-    let mut st = conn.prepare(
-        "SELECT f.path, d.unit FROM unit_deps d JOIN files f ON f.id = d.file
-         WHERE d.reached = 1 AND f.shared IS NOT 1",
-    )?;
-    for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-        let (path, unit) = row?;
-        let r = rank.get(&(unit as u32)).copied().unwrap_or(u32::MAX);
-        floor
-            .entry(path)
-            .and_modify(|f| *f = (*f).min(r))
-            .or_insert(r);
+    let mut floor = unowned_headers(conn)?;
+    for unit in floor.values_mut() {
+        *unit = rank.get(unit).copied().unwrap_or(u32::MAX);
     }
     Ok(Claims::new(owners, rank, floor))
 }
 
 fn adopt_orphans(conn: &Connection, root: &Path) -> rusqlite::Result<Vec<Job>> {
-    let rank = ranks(conn)?;
-    let mut first: HashMap<String, (u32, i64)> = HashMap::new();
-    {
-        let mut st = conn.prepare(
-            "SELECT f.path, d.unit FROM files f JOIN unit_deps d ON d.file = f.id
-             WHERE d.reached = 1 AND f.shared = 0 AND f.owner IS NULL",
-        )?;
-        for row in st.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))? {
-            let (path, unit) = row?;
-            if !Path::new(&path).starts_with(root) {
-                continue;
-            }
-            let r = rank.get(&(unit as u32)).copied().unwrap_or(u32::MAX);
-            let e = first.entry(path).or_insert((r, unit));
-            if r < e.0 {
-                *e = (r, unit);
-            }
-        }
-    }
-    let picked: HashSet<i64> = first.into_values().map(|(_, unit)| unit).collect();
-    if picked.is_empty() {
-        return Ok(Vec::new());
-    }
+    let picked = unowned_headers(conn)?
+        .into_iter()
+        .filter(|(path, _)| Path::new(path).starts_with(root))
+        .map(|(_, id)| i64::from(id))
+        .collect();
     requeue(conn, picked)
 }
 

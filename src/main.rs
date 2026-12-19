@@ -124,7 +124,7 @@ fn index(args: &IndexArgs, json: bool) -> Result<bool, String> {
         let report = serde_json::json!({
             "units":s.units, "parsed":s.reindexed, "symbols":s.symbols,
             "references":s.occurrences, "edges":s.edges,
-            "changed":s.changed, "seconds":s.elapsed.as_secs_f64(),
+            "changed":s.changed, "seconds":s.elapsed.as_secs_f64(),"timings":s.timings,
             "failed":s.failed,"broken":s.with_errors
         });
         println!("{report}");

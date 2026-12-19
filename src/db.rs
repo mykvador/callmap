@@ -402,8 +402,12 @@ impl<'c> Writer<'c> {
         let mut dep = self.conn.prepare_cached(
             "INSERT OR IGNORE INTO unit_deps (unit, file, reached) VALUES (?1, ?2, ?3)",
         )?;
+        let mut reached = vec![false; paths.len()];
+        for &id in &facts.reached {
+            reached[id as usize] = true;
+        }
         for &d in &facts.deps {
-            dep.execute(params![unit, paths[d as usize], facts.reached.contains(&d)])?;
+            dep.execute(params![unit, paths[d as usize], reached[d as usize]])?;
         }
         let d = &facts.diagnostics;
         self.conn.prepare_cached(
@@ -430,6 +434,7 @@ pub fn stat(path: &str) -> (i64, i64) {
 pub fn touch(conn: &Connection, unit: i64) -> Result<()> {
     for sql in [
         "INSERT OR IGNORE INTO touched SELECT symbol FROM occurrences WHERE unit=?1",
+        "INSERT OR IGNORE INTO placed SELECT symbol FROM occurrences WHERE unit=?1 AND role & 3 != 0",
         "INSERT OR IGNORE INTO touched SELECT container FROM occurrences WHERE unit=?1 AND container IS NOT NULL",
         "INSERT OR IGNORE INTO touched SELECT slot FROM assigns WHERE unit=?1",
         "INSERT OR IGNORE INTO touched SELECT value FROM assigns WHERE unit=?1",
@@ -518,7 +523,7 @@ pub fn place_symbols(conn: &Connection, everything: bool) -> Result<usize> {
     let from = if everything {
         "occurrences o"
     } else {
-        "touched t CROSS JOIN occurrences o ON o.symbol = t.symbol"
+        "placed t CROSS JOIN occurrences o ON o.symbol = t.symbol"
     };
     conn.execute(
         &format!(

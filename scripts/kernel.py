@@ -40,10 +40,14 @@ def benchmark(binary, root):
     original = sample.read_bytes()
     try:
         for i in range(3):
-            sample.write_bytes(original + b"\n" * (1 + i))
+            function = f"callmap_probe_{i}"
+            extra = f"\nstatic void {function}(void) {{}}\nstatic void callmap_entry(void) {{ {function}(); }}\n"
+            sample.write_bytes(original + extra.encode())
             edit = index()
             print("One edit", edit, flush=True)
-            assert edit["parsed"] == 1
+            assert edit["parsed"] == 1 and not edit["broken"]
+            added = run(binary, root, "path", "callmap_entry", function)
+            assert len(added["routes"][0]) == 2
             edits.append(edit["wall_seconds"])
     finally:
         sample.write_bytes(original)

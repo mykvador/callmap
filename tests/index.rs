@@ -686,3 +686,90 @@ fn upgrading_keeps_bookmarks_and_refuses_to_overwrite_a_newer_index() {
     assert_eq!(calls, edges(&root));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn callback_paths_follow_arguments_from_the_same_caller() {
+    let root = copy_fixture("devices", "callback-context");
+    std::fs::write(
+        root.join("context.c"),
+        r#"typedef void (*cb)(void);
+void red(void) {}
+void blue(void) {}
+void invoke(cb fn) { fn(); }
+void start(void) { invoke(red); }
+void other(void) { invoke(blue); }
+void both(void) { start(); other(); }
+void many(void) {
+    invoke(red);
+    invoke(blue);
+}
+void forward(cb fn) { invoke(fn); }
+void ferry(void) { forward(red); }
+void second(void) { forward(blue); }
+void relay(void) { ferry(); second(); }
+void assign(cb fn) { fn = blue; fn(); }
+void overwritten(void) { assign(red); }
+void indirect(cb fn) { cb copy = fn; copy(); }
+void left_alias(void) { indirect(red); }
+void right_alias(void) { indirect(blue); }
+void send(cb fn) { cb copy = fn; invoke(copy); }
+void left_copy(void) { send(red); }
+void right_copy(void) { send(blue); }
+"#,
+    )
+    .unwrap();
+    index(&root);
+    let query = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .args(args)
+            .args(["--indirect", "--json"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let routes = |from: &str| {
+        query(&["path", from, "blue", "--limit", "5"])["routes"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    assert!(routes("start").is_empty());
+    assert!(routes("ferry").is_empty());
+    assert!(routes("left_alias").is_empty());
+    assert!(routes("left_copy").is_empty());
+    let paths = routes("right_alias");
+    assert_eq!(paths[0][1]["evidence"][0]["line"], 18);
+    assert_eq!(paths[0][1]["evidence"][1]["line"], 20);
+    let paths = routes("right_copy");
+    assert_eq!(paths[0][2]["evidence"][0]["line"], 21);
+    assert_eq!(paths[0][2]["evidence"][1]["line"], 21);
+    assert_eq!(paths[0][2]["evidence"][2]["line"], 23);
+    let paths = routes("both");
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0][1]["sym"]["name"], "other");
+    assert_eq!(paths[0][2]["evidence"][0]["line"], 6);
+    let paths = routes("many");
+    assert_eq!(paths[0][0]["line"], 10);
+    assert_eq!(paths[0][1]["evidence"][0]["line"], 10);
+    let paths = routes("relay");
+    assert_eq!(paths.len(), 1);
+    assert_eq!(paths[0][1]["sym"]["name"], "second");
+    assert_eq!(paths[0][3]["evidence"][0]["line"], 12);
+    assert_eq!(paths[0][3]["evidence"][1]["line"], 14);
+    assert_eq!(routes("overwritten").len(), 1);
+    let impact = query(&["impact", "blue", "--depth", "6"]);
+    let rows = impact["rows"].as_array().unwrap();
+    let names: BTreeSet<_> = rows
+        .iter()
+        .map(|r| r["sym"]["name"].as_str().unwrap())
+        .collect();
+    assert!(!names.contains("start") && !names.contains("ferry"));
+    assert!(names.contains("other") && names.contains("second") && names.contains("relay"));
+    let _ = std::fs::remove_dir_all(root);
+}

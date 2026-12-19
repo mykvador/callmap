@@ -1,5 +1,6 @@
 use super::access::{Access, Users};
-use super::{Hop, Link, Query, Walk};
+use super::arguments::{State, Step};
+use super::{Hop, Query, Walk};
 use crate::{db::Result, model::Kind};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -12,7 +13,7 @@ pub struct Routes {
 
 struct Search<'q, 'c> {
     walk: Walk<'q, 'c>,
-    next: HashMap<i64, Vec<Link>>,
+    next: HashMap<State, Vec<Step>>,
     remaining: usize,
     users: Users,
 }
@@ -20,89 +21,77 @@ struct Search<'q, 'c> {
 impl Search<'_, '_> {
     fn shortest(
         &mut self,
-        from: i64,
-        to: i64,
+        start: Step,
+        end: i64,
         avoid: &HashSet<i64>,
         skip: &HashSet<i64>,
-    ) -> Result<Option<Vec<Link>>> {
-        if avoid.contains(&from) || avoid.contains(&to) {
+    ) -> Result<Option<Vec<Step>>> {
+        if avoid.contains(&start.node.id) || avoid.contains(&end) {
             return Ok(None);
         }
-        let mut frontier = vec![from];
-        let mut parent = HashMap::from([(
-            from,
-            Link {
-                id: from,
-                via: None,
-            },
-        )]);
-        let mut distance = HashMap::from([(from, (0, 0))]);
+        let mut frontier = vec![start.node];
+        let mut parent = HashMap::from([(start.node, (start.node, start))]);
+        let mut distance = HashMap::from([(start.node, (0, 0))]);
         let mut depth = 0;
-        while !frontier.is_empty() && !parent.contains_key(&to) {
+        while !frontier.is_empty() {
+            if let Some(&found) = frontier
+                .iter()
+                .filter(|s| s.id == end)
+                .min_by_key(|s| distance[s])
+            {
+                let mut node = found;
+                let mut path = Vec::new();
+                loop {
+                    let (next, step) = parent[&node];
+                    path.push(step);
+                    if node == start.node {
+                        break;
+                    }
+                    node = next;
+                }
+                path.reverse();
+                return Ok(Some(path));
+            }
             let mut layer = Vec::new();
             depth += 1;
-            for src in frontier {
+            for node in frontier {
                 if self.remaining == 0 {
                     return Ok(None);
                 }
-                let edges = match self.next.entry(src) {
+                let edges = match self.next.entry(node) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(e) => {
-                        let mut links = self.walk.outgoing(src)?;
-                        if self.users.contains_key(&src) {
-                            links.push(Link { id: to, via: None });
-                        }
-                        e.insert(links)
+                        e.insert(self.walk.incoming(node)?)
                     }
                 };
                 self.remaining = self.remaining.saturating_sub(1 + edges.len());
-                for edge in edges.iter() {
-                    let dst = edge.id;
-                    if avoid.contains(&dst) || (src == from && skip.contains(&dst)) {
+                for &step in edges.iter() {
+                    let src = step.node;
+                    if avoid.contains(&src.id) || (node == start.node && skip.contains(&src.id)) {
                         continue;
                     }
-                    let cost = (depth, distance[&src].1 + usize::from(edge.via.is_some()));
-                    if distance.get(&dst).is_some_and(|&d| d <= cost) {
+                    let cost = (depth, distance[&node].1 + usize::from(step.via.is_some()));
+                    if distance.get(&src).is_some_and(|&d| d <= cost) {
                         continue;
                     }
-                    if distance.insert(dst, cost).is_none() {
-                        layer.push(dst);
+                    if distance.insert(src, cost).is_none() {
+                        layer.push(src);
                     }
-                    parent.insert(
-                        dst,
-                        Link {
-                            id: src,
-                            via: edge.via,
-                        },
-                    );
+                    parent.insert(src, (node, step));
                 }
             }
             frontier = layer;
         }
-        if !parent.contains_key(&to) {
-            return Ok(None);
-        }
-        let mut path = Vec::new();
-        let mut id = to;
-        loop {
-            let edge = parent[&id];
-            path.push(Link { id, via: edge.via });
-            if id == from {
-                break;
-            }
-            id = edge.id;
-        }
-        path.reverse();
-        Ok(Some(path))
+        Ok(None)
     }
 
     fn alternatives(
         &mut self,
-        first: Vec<Link>,
+        first: Vec<Step>,
         limit: usize,
         avoid: &HashSet<i64>,
-    ) -> Result<Vec<Vec<Link>>> {
-        let to = first.last().unwrap().id;
+    ) -> Result<Vec<Vec<Step>>> {
+        let to = first.last().unwrap().node.id;
         let mut seen = HashSet::from([ids(&first)]);
         let mut routes = vec![first];
         let mut candidates = Vec::new();
@@ -116,12 +105,12 @@ impl Search<'_, '_> {
                         p.len() > i + 1
                             && p[..=i]
                                 .iter()
-                                .map(|e| e.id)
-                                .eq(last[..=i].iter().map(|e| e.id))
+                                .map(|e| e.node.id)
+                                .eq(last[..=i].iter().map(|e| e.node.id))
                     })
-                    .map(|p| p[i + 1].id)
+                    .map(|p| p[i + 1].node.id)
                     .collect();
-                if let Some(spur) = self.shortest(last[i].id, to, &banned, &skip)? {
+                if let Some(spur) = self.shortest(last[i], to, &banned, &skip)? {
                     let mut candidate = last[..=i].to_vec();
                     candidate.extend_from_slice(&spur[1..]);
                     if seen.insert(ids(&candidate)) {
@@ -131,7 +120,7 @@ impl Search<'_, '_> {
                 if self.remaining == 0 {
                     return Ok(routes);
                 }
-                banned.insert(last[i].id);
+                banned.insert(last[i].node.id);
             }
             let Some((index, _)) = candidates
                 .iter()
@@ -146,8 +135,8 @@ impl Search<'_, '_> {
     }
 }
 
-fn ids(path: &[Link]) -> Vec<i64> {
-    path.iter().map(|e| e.id).collect()
+fn ids(path: &[Step]) -> Vec<i64> {
+    path.iter().map(|e| e.node.id).collect()
 }
 
 impl Query<'_> {
@@ -169,41 +158,45 @@ impl Query<'_> {
         if self.kind_of(from)? != Some(Kind::Function) {
             return Ok(None);
         }
+        let mut next = HashMap::new();
         let users = match self.kind_of(to)? {
             Some(Kind::Function) if access == Access::Any => Users::new(),
-            Some(Kind::Field | Kind::Global) => self.accessors(to, access)?,
+            Some(Kind::Field | Kind::Global) => {
+                let users = self.accessors(to, access)?;
+                let sources = users.keys().copied().map(Step::direct).collect();
+                next.insert(State::new(to), sources);
+                users
+            }
             _ => return Ok(None),
         };
         let mut search = Search {
             walk: Walk::new(self, indirect),
-            next: HashMap::new(),
+            next,
             remaining: usize::MAX,
             users,
         };
         let avoid = avoid.iter().copied().collect();
         let mut routes = Vec::new();
-        if let Some(first) = search.shortest(from, to, &avoid, &HashSet::new())? {
+        if let Some(first) = search.shortest(Step::direct(to), from, &avoid, &HashSet::new())? {
             search.remaining = 500_000;
-            for chain in search.alternatives(first, limit.clamp(1, 5), &avoid)? {
+            for mut chain in search.alternatives(first, limit.clamp(1, 5), &avoid)? {
+                chain.reverse();
                 let mut path = Vec::with_capacity(chain.len());
                 for (i, step) in chain.iter().enumerate() {
-                    let Some(sym) = self.sym(step.id)? else {
+                    let Some(sym) = self.sym(step.node.id)? else {
                         return Ok(None);
                     };
-                    let next = chain.get(i + 1).copied();
-                    let site = search
-                        .users
-                        .get(&sym.id)
-                        .filter(|_| next.is_some_and(|n| n.id == to));
+                    let next = chain.get(i + 1).map(|e| e.node.id);
+                    let site = search.users.get(&sym.id).filter(|_| next == Some(to));
                     let hop = if let Some(user) = site {
-                        let mut hop = self.hop(sym, None)?;
+                        let mut hop = self.hop(sym, *step, None, &[])?;
                         hop.file = Some(user.first.file);
                         hop.line = Some(user.first.line);
                         hop.path = Some(self.file_path(user.first.file)?);
                         hop.access = Some(user.first.roles);
                         hop
                     } else {
-                        self.hop(sym, next)?
+                        self.hop(sym, *step, next, &chain[..i])?
                     };
                     path.push(hop);
                 }

@@ -1,11 +1,12 @@
 use std::collections::{HashMap, HashSet, VecDeque, hash_map::Entry};
 
-use rusqlite::OptionalExtension;
 use serde::Serialize;
 
 use super::{Query, Sym};
 
 mod access;
+mod arguments;
+use arguments::Step;
 mod impact;
 mod paths;
 
@@ -56,12 +57,6 @@ pub(super) struct CallSite {
     pub start: i64,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct Link {
-    pub id: i64,
-    pub via: Option<CallSite>,
-}
-
 pub(super) struct Walk<'q, 'c> {
     query: &'q Query<'c>,
     pointers: bool,
@@ -78,10 +73,14 @@ impl<'q, 'c> Walk<'q, 'c> {
     }
 
     pub(super) fn targets(&mut self, site: CallSite) -> Result<&[i64]> {
-        let key = (site.slot, site.table);
+        self.targets_for(site.slot, site.table)
+    }
+
+    fn targets_for(&mut self, slot: i64, table: Option<Table>) -> Result<&[i64]> {
+        let key = (slot, table);
         Ok(match self.targets.entry(key) {
             Entry::Occupied(e) => e.into_mut(),
-            Entry::Vacant(e) => e.insert(self.query.resolve(site.slot, site.table, None)?.0),
+            Entry::Vacant(e) => e.insert(self.query.resolve(slot, table, None)?.0),
         })
     }
 
@@ -98,48 +97,6 @@ impl<'q, 'c> Walk<'q, 'c> {
             }
         }
         Ok(matches)
-    }
-
-    fn incoming(&mut self, target: i64) -> Result<Vec<Link>> {
-        let mut out: Vec<_> = self
-            .query
-            .edges(target, EdgeKind::Call, true)?
-            .into_iter()
-            .map(|(id, _, _)| Link { id, via: None })
-            .collect();
-        if self.pointers {
-            for slot in self.query.holders(target)? {
-                for (id, _, _) in self.query.edges(slot, EdgeKind::CallVia, true)? {
-                    if let Some(site) = self.matching(id, slot, target)?.into_iter().next() {
-                        out.push(Link {
-                            id,
-                            via: Some(site),
-                        });
-                    }
-                }
-            }
-        }
-        Ok(out)
-    }
-
-    pub(super) fn outgoing(&mut self, id: i64) -> Result<Vec<Link>> {
-        let mut out: Vec<_> = self
-            .query
-            .edges(id, EdgeKind::Call, false)?
-            .into_iter()
-            .map(|(id, _, _)| Link { id, via: None })
-            .collect();
-        if self.pointers {
-            for (slot, _, _) in self.query.edges(id, EdgeKind::CallVia, false)? {
-                for site in self.query.call_sites(id, slot)? {
-                    out.extend(self.targets(site)?.iter().map(|&id| Link {
-                        id,
-                        via: Some(site),
-                    }));
-                }
-            }
-        }
-        Ok(out)
     }
 }
 
@@ -276,7 +233,7 @@ impl Query<'_> {
         Ok(out)
     }
 
-    fn hop(&self, sym: Sym, next: Option<Link>) -> Result<Hop> {
+    fn hop(&self, sym: Sym, step: Step, next: Option<i64>, callers: &[Step]) -> Result<Hop> {
         let mut hop = Hop {
             file: sym.file,
             line: sym.line,
@@ -288,23 +245,17 @@ impl Query<'_> {
             element: None,
             evidence: Vec::new(),
         };
-        if let Some(link) = next {
-            let loc = if let Some(site) = link.via {
+        if let Some(target) = next {
+            let loc = if let Some(site) = step.via {
                 hop.via = self.sym(site.slot)?;
                 if let Some(table) = site.table {
                     hop.receiver = self.sym(table.symbol)?;
                     hop.element = table.element;
                 }
-                hop.evidence = self.resolve(site.slot, site.table, Some(link.id))?.1;
+                hop.evidence = self.explain_call(site, target, callers)?;
                 Some((site.file, site.line))
             } else {
-                self.conn
-                    .prepare_cached(
-                        "SELECT file,line FROM occurrences
-                  WHERE container=?1 AND symbol=?2 AND role & 4 != 0 ORDER BY file,start LIMIT 1",
-                    )?
-                    .query_row([hop.sym.id, link.id], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .optional()?
+                step.call_location(self, target)?
             };
             if let Some((file, line)) = loc {
                 hop.file = Some(file);

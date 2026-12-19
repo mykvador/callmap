@@ -9,7 +9,7 @@ use crate::model::{EdgeKind, Kind, flag, role};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 10;
+const SCHEMA_VERSION: i64 = 11;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -66,7 +66,7 @@ CREATE TABLE IF NOT EXISTS occurrences (
     element INTEGER,
     container INTEGER
 );
-CREATE INDEX IF NOT EXISTS definitions ON occurrences(symbol, file, unit) WHERE role & 1 != 0;
+CREATE INDEX IF NOT EXISTS declarations ON occurrences(symbol,file,unit,start,line,role) WHERE role & 3 != 0;
 CREATE INDEX IF NOT EXISTS call_sites ON occurrences(container,symbol,file,start) WHERE role & 4 != 0;
 CREATE INDEX IF NOT EXISTS occurrences_file ON occurrences (file, start);
 CREATE INDEX IF NOT EXISTS occurrences_symbol ON occurrences (symbol, container);
@@ -103,7 +103,7 @@ pub fn open_rw(path: &Path) -> Result<Connection> {
     let conn = Connection::open(path)?;
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
-         PRAGMA synchronous = NORMAL;
+         PRAGMA synchronous = OFF;
          PRAGMA mmap_size = 1073741824;
          PRAGMA cache_size = -262144;
          PRAGMA temp_store = MEMORY;",
@@ -524,41 +524,47 @@ pub fn rebuild_edges(conn: &Connection, full: bool) -> Result<usize> {
     Ok(edges.len())
 }
 
-pub fn place_symbols(conn: &Connection, everything: bool) -> Result<usize> {
-    let (from, scope) = if everything {
-        ("occurrences o", "")
+pub fn place_symbols(conn: &Connection, full: bool) -> Result<()> {
+    let from = if full {
+        "occurrences o INDEXED BY declarations"
     } else {
-        (
-            "placed t CROSS JOIN occurrences o ON o.symbol = t.symbol",
-            "AND symbols.id IN (SELECT symbol FROM placed)",
-        )
+        "placed t CROSS JOIN occurrences o INDEXED BY declarations ON o.symbol = t.symbol"
     };
-    conn.execute(
-        &format!(
-            "WITH first AS (
-                 SELECT o.symbol, o.file, o.line, o.start, o.role & ?1 != 0 AS defined,
-                        row_number() OVER (
-                            PARTITION BY o.symbol
-                            ORDER BY o.role & ?1 = 0, f.path, o.start
-                        ) AS n
-                 FROM {from} CROSS JOIN files f ON f.id = o.file
-                 WHERE o.role & ?2 != 0
-             )
-             UPDATE symbols SET
-                 file = first.file, line = first.line, start = first.start,
-                 flags = CASE WHEN first.defined THEN flags | ?3 ELSE flags & ?4 END
-             FROM first
-             WHERE first.symbol = symbols.id AND first.n = 1 {scope}
-               AND (symbols.file IS NOT first.file OR symbols.line IS NOT first.line
-                    OR symbols.start IS NOT first.start OR (symbols.flags & ?3 != 0) != first.defined)"
-        ),
-        params![
-            role::DEF,
-            role::DEF | role::DECL,
-            flag::DEFINED,
-            (!flag::DEFINED) as i64
-        ],
-    )
+    let mut candidates = conn.prepare(&format!(
+        "SELECT o.symbol, o.file, o.line, o.start, o.role & ?1 != 0 AS defined
+         FROM {from} CROSS JOIN files f ON f.id = o.file
+         WHERE o.role & 3 != 0
+         ORDER BY o.symbol, defined DESC, f.path, o.start"
+    ))?;
+    let mut place = conn.prepare(
+        "UPDATE symbols SET file=?2, line=?3, start=?4, flags=(flags & ?5) | ?6
+         WHERE id=?1 AND (file IS NOT ?2 OR line IS NOT ?3 OR start IS NOT ?4
+            OR (flags & ?7) != ?6)",
+    )?;
+    let mut rows = candidates.query([role::DEF])?;
+    let mut previous = None;
+    while let Some(r) = rows.next()? {
+        let id: i64 = r.get(0)?;
+        if previous == Some(id) {
+            continue;
+        }
+        previous = Some(id);
+        let defined = if r.get::<_, bool>(4)? {
+            flag::DEFINED
+        } else {
+            0
+        };
+        place.execute(params![
+            id,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+            r.get::<_, i64>(3)?,
+            !flag::DEFINED,
+            defined,
+            flag::DEFINED
+        ])?;
+    }
+    Ok(())
 }
 
 pub fn collect_garbage(conn: &Connection, full: bool) -> Result<()> {

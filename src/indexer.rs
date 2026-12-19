@@ -451,10 +451,11 @@ fn reconcile_definitions(
         }
     } else {
         let mut st = conn.prepare(
-        "SELECT s.kind,s.name FROM occurrences o INDEXED BY definitions JOIN symbols s ON s.id=o.symbol
-         WHERE o.role & 1 != 0 AND s.kind IN (1,8) AND s.flags & 1 = 0
-         GROUP BY s.kind, s.name HAVING min(o.file) != max(o.file)",
-    )?;
+            "SELECT s.kind,s.name FROM occurrences o INDEXED BY declarations
+             JOIN symbols s ON s.id=o.symbol
+             WHERE o.role & 3 != 0 AND o.role & 1 != 0 AND s.kind IN (1,8) AND s.flags & 1 = 0
+             GROUP BY s.kind, s.name HAVING min(o.file) != max(o.file)",
+        )?;
         current = st
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;

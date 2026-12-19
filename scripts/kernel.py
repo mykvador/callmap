@@ -29,6 +29,7 @@ def benchmark(binary, root):
 
     first = index()
     print("Initial index", first, flush=True)
+    assert not first["broken"]
     doctor = run(binary, root, "doctor", "--limit", "8")
     print("Diagnostics", json.dumps(doctor, indent=2), flush=True)
     assert first["units"] == len(sources) and first["units"] > 354
@@ -72,9 +73,15 @@ def benchmark(binary, root):
         "c_units": len(sources),
         "first": first,
         "warm": warm,
+        "median_edit_seconds": statistics.median(edits),
         "edit_seconds": edits,
         "edit_timings": timings,
         "f_pos_writers": writers["immediate"],
+        "field_access": {
+            "symbol": access[0]["sym"]["name"],
+            "file": access[0]["path"],
+            "line": access[0]["line"],
+        },
         "route_seconds": route["wall_seconds"],
         "diagnostics": doctor,
     }

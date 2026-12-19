@@ -291,18 +291,21 @@ mod tests {
             .split(' ')
             .map(String::from)
             .collect();
-        let got = sanitize(&raw, Path::new("/src"));
+        let dir = Path::new("/src");
+        let got = sanitize(&raw, dir);
+        let include = dir.join("include").display().to_string();
+        let sys = dir.join("sys").display().to_string();
         assert_eq!(
             got[..8],
             [
-                "-xc",
-                "-O2",
-                "-I/src/include",
-                "-isystem",
-                "/src/sys",
-                "-D",
-                "FOO=1",
-                "-DBAR"
+                "-xc".to_string(),
+                "-O2".to_string(),
+                format!("-I{include}"),
+                "-isystem".to_string(),
+                sys,
+                "-D".to_string(),
+                "FOO=1".to_string(),
+                "-DBAR".to_string()
             ]
         );
         assert!(

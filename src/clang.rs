@@ -67,11 +67,13 @@ impl Index {
     }
 
     pub fn parse(&self, file: &Path, args: &[String]) -> Result<Tu, CXErrorCode> {
-        let file = CString::new(file.to_string_lossy().as_bytes()).unwrap();
+        let file = CString::new(file.to_string_lossy().as_bytes())
+            .map_err(|_| CXError_InvalidArguments)?;
         let args: Vec<CString> = args
             .iter()
-            .map(|a| CString::new(a.as_bytes()).unwrap())
-            .collect();
+            .map(|a| CString::new(a.as_bytes()))
+            .collect::<Result<_, _>>()
+            .map_err(|_| CXError_InvalidArguments)?;
         let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
         let flags = CXTranslationUnit_DetailedPreprocessingRecord
             | CXTranslationUnit_KeepGoing
@@ -354,6 +356,34 @@ impl Cursor {
             let ty = clang_getCanonicalType(clang_getCursorType(self.0));
             ty.kind == CXType_Pointer
                 && clang_getCanonicalType(clang_getPointeeType(ty)).kind == CXType_Record
+        }
+    }
+
+    pub fn const_table(self) -> bool {
+        unsafe {
+            let ty = clang_getCanonicalType(clang_getCursorType(self.0));
+            if !matches!(ty.kind, CXType_ConstantArray | CXType_IncompleteArray) {
+                return false;
+            }
+            let item = clang_getCanonicalType(clang_getArrayElementType(ty));
+            (clang_isConstQualifiedType(ty) != 0 || clang_isConstQualifiedType(item) != 0)
+                && (item.kind == CXType_Record || self.is_function_pointer())
+        }
+    }
+
+    pub fn constant_index(self) -> Option<u32> {
+        unsafe {
+            let result = clang_Cursor_Evaluate(self.0);
+            if result.is_null() {
+                return None;
+            }
+            let index = if clang_EvalResult_getKind(result) == CXEval_Int {
+                u32::try_from(clang_EvalResult_getAsLongLong(result)).ok()
+            } else {
+                None
+            };
+            clang_EvalResult_dispose(result);
+            index
         }
     }
 

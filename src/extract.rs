@@ -24,6 +24,7 @@ pub struct Symbol {
 #[derive(Clone, Copy)]
 pub struct Occurrence {
     pub receiver: u32,
+    pub element: Option<u32>,
     pub start: u32,
     pub len: u32,
     pub line: u32,
@@ -34,6 +35,7 @@ pub struct Occurrence {
 
 #[derive(Clone, Copy)]
 pub struct Assign {
+    pub element: Option<u32>,
     pub start: u32,
     pub line: u32,
     pub slot: u32,
@@ -125,6 +127,12 @@ impl Ctx {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Table {
+    symbol: u32,
+    element: Option<u32>,
+}
+
 enum Visit {
     Mine(usize),
     Skip,
@@ -150,7 +158,7 @@ struct Extractor<'a> {
     bodies: Vec<Vec<(u32, u32, u32)>>,
     expansions: Vec<(usize, usize)>,
     aliases: HashMap<u32, u32>,
-    table: u32,
+    table: Option<Table>,
 }
 
 pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
@@ -171,7 +179,7 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
         bodies: Vec::new(),
         expansions: Vec::new(),
         aliases: HashMap::new(),
-        table: NONE,
+        table: None,
     };
 
     let deps = tu
@@ -275,7 +283,19 @@ impl Extractor<'_> {
         self.sources[slot].as_deref().unwrap()
     }
 
-    fn occur(&mut self, at: Loc, name: &str, symbol: u32, mut role: u16, container: u32) {
+    fn occur(&mut self, at: Loc, name: &str, symbol: u32, role: u16, container: u32) {
+        self.record(at, name, symbol, role, container, None);
+    }
+
+    fn record(
+        &mut self,
+        at: Loc,
+        name: &str,
+        symbol: u32,
+        mut role: u16,
+        container: u32,
+        table: Option<Table>,
+    ) {
         let Some(slot) = self.slot_for(at.file) else {
             return;
         };
@@ -288,7 +308,8 @@ impl Extractor<'_> {
             ident_len(text, start)
         };
         self.files[slot].occurrences.push(Occurrence {
-            receiver: NONE,
+            receiver: table.map_or(NONE, |t| t.symbol),
+            element: table.and_then(|t| t.element),
             start: at.offset,
             len: len as u32,
             line: at.line,
@@ -311,11 +332,8 @@ impl Extractor<'_> {
             line: at.line,
             slot,
             value,
-            container: if self.table == NONE {
-                container
-            } else {
-                self.table
-            },
+            container: self.table.map_or(container, |t| t.symbol),
+            element: self.table.and_then(|t| t.element),
         });
     }
 
@@ -557,9 +575,9 @@ impl Extractor<'_> {
                     }
                 }
             }
-            CXCursor_DeclRefExpr => self.reference(c, ctx),
+            CXCursor_DeclRefExpr => self.reference(c, ctx, None),
             CXCursor_MemberRefExpr => {
-                self.reference(c, ctx);
+                self.reference(c, ctx, None);
                 self.children(c, ctx.read());
             }
             CXCursor_CallExpr => self.call(c, ctx),
@@ -595,6 +613,13 @@ impl Extractor<'_> {
                 }
             }
             CXCursor_ArraySubscriptExpr => {
+                if ctx.role & role::CALL != 0 {
+                    if let Some((base, index)) = table_subscript(c) {
+                        self.reference(base, ctx, index.constant_index());
+                        self.walk(index, ctx.read());
+                        return;
+                    }
+                }
                 for k in c.children() {
                     let ty = strip(k).map(Cursor::type_kind);
                     let base = matches!(
@@ -677,12 +702,14 @@ impl Extractor<'_> {
         let id = self.declare(c, ctx.container);
         let global = id != NONE && self.symbols[id as usize].kind == Kind::Global;
         let container = if global { id } else { ctx.container };
-        let previous = self.table;
-        self.table = NONE;
-        if id != NONE && !global {
-            if c.const_record() {
-                self.table = id;
-            } else if c.points_to_record() && c.has_local_storage() {
+        let previous = self.table.take();
+        if id != NONE {
+            if c.const_table() || c.const_record() {
+                self.table = Some(Table {
+                    symbol: id,
+                    element: None,
+                });
+            } else if !global && c.points_to_record() && c.has_local_storage() {
                 if let Some(base) = c.initializer().and_then(|init| self.receiver(init)) {
                     self.aliases.insert(id, base);
                 }
@@ -763,7 +790,22 @@ impl Extractor<'_> {
         }
     }
 
-    fn reference(&mut self, c: Cursor, ctx: Ctx) {
+    fn field_table(&mut self, c: Cursor) -> Option<Table> {
+        let base = strip(*c.children().first()?)?;
+        if let Some((array, index)) = table_subscript(base) {
+            let symbol = self.symbol(array.referenced()?);
+            return (symbol != NONE).then(|| Table {
+                symbol,
+                element: index.constant_index(),
+            });
+        }
+        self.receiver(base).map(|symbol| Table {
+            symbol,
+            element: None,
+        })
+    }
+
+    fn reference(&mut self, c: Cursor, ctx: Ctx, element: Option<u32>) {
         let Some(r) = c.referenced() else { return };
         let Some(loc) = c.location() else { return };
         let id = self.symbol(r);
@@ -780,14 +822,15 @@ impl Extractor<'_> {
                 self.assign(Some(loc), ctx.slot, id, ctx.container);
             }
             k if k.is_slot() => {
-                self.occur(loc, &name, id, ctx.role, ctx.container);
-                if calling && kind == Kind::Field {
-                    if let Some(receiver) = c.children().first().and_then(|e| self.receiver(*e)) {
-                        if let Some(i) = self.slot_for(loc.file) {
-                            self.files[i].occurrences.last_mut().unwrap().receiver = receiver;
-                        }
-                    }
-                }
+                let table = if calling && kind == Kind::Field {
+                    self.field_table(c)
+                } else {
+                    element.map(|i| Table {
+                        symbol: id,
+                        element: Some(i),
+                    })
+                };
+                self.record(loc, &name, id, ctx.role, ctx.container, table);
                 if !calling && ctx.slot != NONE && c.is_function_pointer() {
                     self.assign(Some(loc), ctx.slot, id, ctx.container);
                 }
@@ -878,17 +921,34 @@ impl Extractor<'_> {
     fn init_list(&mut self, c: Cursor, ctx: Ctx) {
         let kids = c.children();
         if c.type_kind() != CXType_Record {
+            let previous = self.table;
+            let indexed = previous.is_some_and(|t| t.symbol == ctx.slot) && c.const_table();
+            let mut next = Some(0);
             for k in kids {
-                match designated(k) {
-                    Some((designators, value)) => {
-                        for d in designators {
-                            self.walk(d, ctx.read());
-                        }
-                        self.walk(value, ctx);
+                let value = if let Some((designators, value)) = designated(k) {
+                    if indexed {
+                        next = match designators.as_slice() {
+                            [index] => index.constant_index(),
+                            _ => None,
+                        };
                     }
-                    None => self.walk(k, ctx),
+                    for d in designators {
+                        self.walk(d, ctx.read());
+                    }
+                    value
+                } else {
+                    k
+                };
+                if indexed {
+                    self.table = Some(Table {
+                        symbol: ctx.slot,
+                        element: next,
+                    });
+                    next = next.and_then(|i| i.checked_add(1));
                 }
+                self.walk(value, ctx);
             }
+            self.table = previous;
             return;
         }
 
@@ -962,6 +1022,7 @@ impl Extractor<'_> {
         };
         self.files[slot].occurrences.push(Occurrence {
             receiver: NONE,
+            element: None,
             start: start as u32,
             len: len as u32,
             line: loc.line,
@@ -1073,6 +1134,21 @@ fn strip(mut e: Cursor) -> Option<Cursor> {
             _ => return Some(e),
         }
     }
+}
+
+fn table_subscript(c: Cursor) -> Option<(Cursor, Cursor)> {
+    if c.kind() != CXCursor_ArraySubscriptExpr {
+        return None;
+    }
+    let kids = c.children();
+    let [base, index] = kids.as_slice() else {
+        return None;
+    };
+    let base = strip(*base)?;
+    if base.kind() != CXCursor_DeclRefExpr || !base.referenced()?.const_table() {
+        return None;
+    }
+    Some((base, *index))
 }
 
 fn designated(c: Cursor) -> Option<(Vec<Cursor>, Cursor)> {

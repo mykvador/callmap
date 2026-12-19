@@ -294,7 +294,18 @@ impl Request {
                                 write!(out, "  {}", access(roles))?;
                             }
                             if let Some(slot) = &hop.via {
-                                write!(out, "  possible via {}", slot.qualified())?;
+                                write!(out, "  possible via ")?;
+                                if let Some(table) = &hop.receiver {
+                                    write!(out, "{}", table.qualified())?;
+                                    if let Some(index) = hop.element {
+                                        write!(out, "[{index}]")?;
+                                    }
+                                    if table.id != slot.id {
+                                        write!(out, ".{}", slot.name)?;
+                                    }
+                                } else {
+                                    write!(out, "{}", slot.qualified())?;
+                                }
                             }
                             writeln!(out)?;
                             for proof in &hop.evidence {

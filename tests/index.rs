@@ -481,3 +481,75 @@ void start(struct task *p) { writer(p); inc(p); observe(p); escape(p); }
     );
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn constant_dispatch_indices_exclude_unrelated_functions() {
+    let root = copy_fixture("devices", "tables");
+    std::fs::write(
+        root.join("tables.c"),
+        r#"typedef void (*action)(void);
+enum { CMD_END = 2 };
+void begin(void){}
+void end(void){}
+static const action actions[] = {
+    begin,
+    [CMD_END] = end,
+    begin,
+};
+struct item { action fire; };
+static const struct item items[] = { {begin}, {end} };
+static const struct item other[] = { {end} };
+static action writable[] = { begin, end };
+void fixed(void) { actions[CMD_END](); }
+void after(void) { actions[1 + CMD_END](); }
+void empty_slot(void) { if (actions[1]) actions[1](); }
+void dynamic(int n) { actions[n](); }
+void item_call(void) { items[0].fire(); }
+void other_call(void) { other[0].fire(); }
+void pick(int n) { items[n].fire(); }
+void mutable(void) { writable[1](); }
+void local(void) { const action v[] = {begin, end}; v[0](); }
+"#,
+    )
+    .unwrap();
+    index(&root);
+    let path = |from: &str, to: &str| -> serde_json::Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .args(["path", from, to, "--indirect", "--json"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    for (name, begin, end) in [
+        ("fixed", false, true),
+        ("after", true, false),
+        ("empty_slot", false, false),
+        ("dynamic", true, true),
+        ("item_call", true, false),
+        ("other_call", false, true),
+        ("pick", true, true),
+        ("mutable", true, true),
+        ("local", true, false),
+    ] {
+        for (target, exists) in [("begin", begin), ("end", end)] {
+            let result = path(name, target);
+            assert_eq!(
+                result["routes"][0].is_array(),
+                exists,
+                "{name} -> {target}: {result}"
+            );
+        }
+    }
+    let fixed = path("fixed", "end");
+    assert_eq!(fixed["routes"][0][0]["element"], 2);
+    assert_eq!(fixed["routes"][0][0]["evidence"][0]["line"], 7);
+    let after = path("after", "begin");
+    assert_eq!(after["routes"][0][0]["evidence"][0]["line"], 8);
+    let _ = std::fs::remove_dir_all(root);
+}

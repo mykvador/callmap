@@ -4,6 +4,14 @@ import { search } from "./search.ts";
 import { accessFilter } from "./access.ts";
 import { access, label } from "./names.ts";
 
+function binding(hop: api.Hop) {
+  if (!hop.via) return "";
+  if (!hop.receiver) return "Possible via " + label(hop.via, true);
+  const index = hop.element == null ? "" : "[" + hop.element + "]";
+  const member = hop.via.id === hop.receiver.id ? "" : "." + hop.via.name;
+  return hop.receiver.name + index + member;
+}
+
 export function pathView(
   from: number,
   to: number,
@@ -245,7 +253,7 @@ export function pathView(
                   h(
                     "summary",
                     null,
-                    hop.receiver ? hop.receiver.name + "." + hop.via.name : "Possible via " + label(hop.via, true),
+                    binding(hop),
                     h("span", null, "Why?"),
                   ),
                   h(

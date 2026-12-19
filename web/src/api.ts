@@ -138,6 +138,7 @@ export type Hop = {
   file: number | null;
   path?: string;
   receiver?: Sym;
+  element?: number;
   access?: number;
   evidence?: Assignment[];
 };

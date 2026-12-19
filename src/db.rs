@@ -9,7 +9,7 @@ use crate::model::{EdgeKind, Kind, flag, role};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 9;
+const SCHEMA_VERSION: i64 = 10;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS occurrences (
     symbol INTEGER NOT NULL,
     role INTEGER NOT NULL,
     receiver INTEGER,
+    element INTEGER,
     container INTEGER
 );
 CREATE INDEX IF NOT EXISTS definitions ON occurrences(symbol, file, unit) WHERE role & 1 != 0;
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS assigns (
     line INTEGER NOT NULL,
     slot INTEGER NOT NULL,
     value INTEGER NOT NULL,
+    element INTEGER,
     container INTEGER
 );
 CREATE INDEX IF NOT EXISTS assigns_value ON assigns(value);
@@ -339,12 +341,12 @@ impl<'c> Writer<'c> {
 
         let map = |x: u32| (x != NONE).then(|| ids[x as usize]);
         let mut occ = self.conn.prepare_cached(
-            "INSERT INTO occurrences (unit, file, start, len, line, symbol, role, container, receiver)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            "INSERT INTO occurrences (unit, file, start, len, line, symbol, role, container, receiver, element)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         )?;
         let mut asg = self.conn.prepare_cached(
-            "INSERT INTO assigns (unit, file, start, line, slot, value, container)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO assigns (unit, file, start, line, slot, value, container, element)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?;
         let mut own = self
             .conn
@@ -384,7 +386,8 @@ impl<'c> Writer<'c> {
                     ids[o.symbol as usize],
                     o.role,
                     map(o.container),
-                    map(o.receiver)
+                    map(o.receiver),
+                    o.element
                 ])?;
             }
             for a in &f.assigns {
@@ -395,7 +398,8 @@ impl<'c> Writer<'c> {
                     a.line,
                     ids[a.slot as usize],
                     ids[a.value as usize],
-                    map(a.container)
+                    map(a.container),
+                    a.element
                 ])?;
             }
         }

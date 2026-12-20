@@ -365,6 +365,17 @@ impl Cursor {
         }
     }
 
+    pub fn points_to_const_record(self) -> bool {
+        unsafe {
+            let ty = clang_getCanonicalType(clang_getCursorType(self.0));
+            if ty.kind != CXType_Pointer {
+                return false;
+            }
+            let pointee = clang_getCanonicalType(clang_getPointeeType(ty));
+            pointee.kind == CXType_Record && clang_isConstQualifiedType(pointee) != 0
+        }
+    }
+
     pub fn const_table(self) -> bool {
         unsafe {
             let ty = clang_getCanonicalType(clang_getCursorType(self.0));

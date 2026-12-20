@@ -12,7 +12,7 @@ use occurrences::{Occurrences, Site};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 12;
+const SCHEMA_VERSION: i64 = 13;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -91,6 +91,17 @@ CREATE INDEX IF NOT EXISTS assigns_value ON assigns(value);
 CREATE INDEX IF NOT EXISTS assigns_unit ON assigns (unit);
 CREATE INDEX IF NOT EXISTS assigns_owner ON assigns(slot, container);
 CREATE INDEX IF NOT EXISTS assigns_pair ON assigns (slot, value);
+CREATE TABLE IF NOT EXISTS receiver_args (
+    unit INTEGER NOT NULL,
+    file INTEGER NOT NULL,
+    start INTEGER NOT NULL,
+    line INTEGER NOT NULL,
+    slot INTEGER NOT NULL,
+    value INTEGER,
+    container INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS receiver_args_unit ON receiver_args (unit);
+CREATE INDEX IF NOT EXISTS receiver_args_slot ON receiver_args (slot, container);
 CREATE TABLE IF NOT EXISTS edges (
     src INTEGER NOT NULL,
     dst INTEGER NOT NULL,
@@ -128,13 +139,18 @@ pub fn open_rw(path: &Path) -> std::result::Result<Connection, Box<dyn std::erro
             "INSERT INTO symbols SELECT * FROM old_symbols;
              DROP TABLE old_symbols;",
         )?;
+    } else if version == 12 {
+        tx.execute_batch(SCHEMA)?;
     } else if version != SCHEMA_VERSION {
         tx.execute_batch(
             "DROP TABLE IF EXISTS meta; DROP TABLE IF EXISTS files; DROP TABLE IF EXISTS units;
              DROP TABLE IF EXISTS unit_deps; DROP TABLE IF EXISTS symbols;
-             DROP TABLE IF EXISTS occurrences; DROP TABLE IF EXISTS assigns; DROP TABLE IF EXISTS edges;",
+             DROP TABLE IF EXISTS occurrences; DROP TABLE IF EXISTS assigns; DROP TABLE IF EXISTS receiver_args; DROP TABLE IF EXISTS edges;",
         )?;
         tx.execute_batch(SCHEMA)?;
+    }
+    if matches!(version, 11 | 12) {
+        tx.execute("UPDATE files SET mtime=-2", [])?;
     }
     if version != SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -367,6 +383,10 @@ impl<'c> Writer<'c> {
             "INSERT INTO assigns (unit, file, start, line, slot, value, container, element)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         )?;
+        let mut receiver = self.conn.prepare_cached(
+            "INSERT INTO receiver_args (unit, file, start, line, slot, value, container)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        )?;
         let mut own = self
             .conn
             .prepare_cached("UPDATE files SET owner = ?2, shared = ?3 WHERE id = ?1")?;
@@ -389,6 +409,10 @@ impl<'c> Writer<'c> {
                         "DELETE FROM assigns WHERE unit = ?1 AND file = ?2",
                         [loser, file],
                     )?;
+                    self.conn.execute(
+                        "DELETE FROM receiver_args WHERE unit = ?1 AND file = ?2",
+                        [loser, file],
+                    )?;
                 }
             }
             own.execute(params![file, (!f.shared).then_some(unit), f.shared])?;
@@ -407,6 +431,17 @@ impl<'c> Writer<'c> {
                     receiver: map(o.receiver),
                     element: o.element,
                 })?;
+            }
+            for arg in &f.receivers {
+                receiver.execute(params![
+                    unit,
+                    file,
+                    arg.start,
+                    arg.line,
+                    ids[arg.slot as usize],
+                    map(arg.value),
+                    ids[arg.container as usize]
+                ])?;
             }
             for a in &f.assigns {
                 asg.execute(params![
@@ -488,6 +523,7 @@ pub fn track_changes(conn: &Connection) -> Result<()> {
 
 pub fn touch_assignments(conn: &Connection, unit: i64) -> Result<()> {
     for sql in [
+        "INSERT OR IGNORE INTO touched SELECT slot FROM receiver_args WHERE unit=?1",
         "INSERT OR IGNORE INTO touched SELECT slot FROM assigns WHERE unit=?1",
         "INSERT OR IGNORE INTO touched SELECT value FROM assigns WHERE unit=?1",
         "INSERT OR IGNORE INTO sources SELECT slot FROM assigns WHERE unit=?1",
@@ -660,6 +696,7 @@ pub fn collect_garbage(conn: &Connection, full: bool) -> Result<()> {
         "DELETE FROM symbols WHERE {}
         NOT EXISTS (SELECT 1 FROM occurrences WHERE symbol=symbols.id)
         AND NOT EXISTS (SELECT 1 FROM occurrences WHERE container=symbols.id)
+        AND NOT EXISTS (SELECT 1 FROM receiver_args WHERE slot=symbols.id)
         AND NOT EXISTS (SELECT 1 FROM assigns WHERE slot=symbols.id)
         AND NOT EXISTS (SELECT 1 FROM assigns WHERE value=symbols.id)
         AND NOT EXISTS (SELECT 1 FROM symbols c WHERE c.parent=symbols.id)",

@@ -675,6 +675,14 @@ fn upgrading_keeps_bookmarks_and_refuses_to_overwrite_a_newer_index() {
     index(&root);
     assert_eq!(old, identity());
     assert_eq!(calls, edges(&root));
+    version(12);
+    Connection::open(&db)
+        .unwrap()
+        .execute("DROP TABLE receiver_args", [])
+        .unwrap();
+    index(&root);
+    assert_eq!(old, identity());
+    assert_eq!(calls, edges(&root));
     version(999);
     let result = Command::new(env!("CARGO_BIN_EXE_callmap"))
         .arg("index")
@@ -905,5 +913,112 @@ void enter(struct stats *s) { record(s); middle(s); }
     let skip = routes(&["--via", "middle", "--avoid", "left_route"]);
     assert_eq!(skip.len(), 1);
     assert_eq!(skip[0][2]["sym"]["name"], "right_route");
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn record_arguments_follow_the_call_site_across_units_and_edits() {
+    let root = copy_fixture("dispatch", "receiver-args");
+    std::fs::write(
+        root.join("api.h"),
+        r#"
+typedef struct device { void (*handle)(void); } device;
+void through(const device *);
+void bounce(const device *);
+void reset(const device *, const device *);
+"#,
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("driver.c"),
+        r#"#include "api.h"
+void through(const device *ops) { ops->handle(); }
+void bounce(const device *p) { const device *local = p; through(local); }
+void reset(const device *p, const device *q) { p = q; p->handle(); }
+"#,
+    )
+    .unwrap();
+    let source = r#"#include "api.h"
+static void read_byte(void) {}
+static void send_byte(void) {}
+static const device serial = {read_byte};
+static const device remote = {send_byte};
+void console(void) { bounce(&serial); }
+void socket_entry(void) { bounce(&remote); }
+void both(void) {
+    through(&remote);
+    through(&serial);
+}
+void ambiguous(const device *p, int flag) {
+    through(&remote);
+    through(flag ? &serial : p);
+}
+void unbound(const device *p) { through(p); }
+void unstable(void) { reset(&serial,&remote); }
+void shared(const device *a, const device *b) { a->handle(); b->handle(); }
+void two(void) { shared(&remote,&serial); }
+"#;
+    std::fs::write(root.join("entry.c"), source).unwrap();
+    index(&root);
+    let query = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .args(args)
+            .args(["--indirect", "--json"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&out.stdout).unwrap()
+    };
+    let paths = |from: &str, to: &str| {
+        query(&["path", from, to])["routes"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    for (source, target) in [
+        ("console", "send_byte"),
+        ("socket_entry", "read_byte"),
+        ("disk_start", "stop"),
+        ("net_start", "tick"),
+        ("replaced", "tick"),
+    ] {
+        assert!(paths(source, target).is_empty(), "{source} -> {target}");
+        let impact = query(&["impact", target, "--depth", "5"]);
+        assert!(
+            !impact["rows"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["sym"]["name"] == source)
+        );
+    }
+    let p = paths("console", "read_byte");
+    assert_eq!(p[0][2]["receiver"]["name"], "serial");
+    assert_eq!(p[0][2]["evidence"][0]["value"]["name"], "p");
+    assert_eq!(p[0][2]["evidence"][1]["value"]["name"], "serial");
+    assert_eq!(p[0][2]["evidence"][2]["value"]["name"], "read_byte");
+    assert_eq!(paths("both", "read_byte")[0][0]["line"], 10);
+    assert_eq!(paths("both", "send_byte")[0][0]["line"], 9);
+    for src in ["ambiguous", "unbound", "two"] {
+        assert!(!paths(src, "read_byte").is_empty(), "{src}");
+        assert!(!paths(src, "send_byte").is_empty(), "{src}");
+    }
+    assert!(!paths("unstable", "send_byte").is_empty());
+    std::fs::write(
+        root.join("entry.c"),
+        source.replace("bounce(&serial)", "bounce( &remote )"),
+    )
+    .unwrap();
+    index(&root);
+    assert!(paths("console", "read_byte").is_empty());
+    assert_eq!(
+        paths("console", "send_byte")[0][2]["receiver"]["name"],
+        "remote"
+    );
     let _ = std::fs::remove_dir_all(root);
 }

@@ -53,6 +53,7 @@ pub(super) struct CallSite {
     pub slot: i64,
     table: Option<Table>,
     bound: Option<i64>,
+    parameter: Option<i64>,
     pub file: i64,
     pub line: i64,
     pub start: i64,
@@ -122,8 +123,9 @@ impl Query<'_> {
                 line: r.get(1)?,
                 start: r.get(2)?,
                 bound: receiver.filter(|_| kind == Some(Kind::Function)),
+                parameter: receiver.filter(|_| kind == Some(Kind::Param)),
                 table: receiver
-                    .filter(|_| kind != Some(Kind::Function))
+                    .filter(|_| !matches!(kind, Some(Kind::Function | Kind::Param)))
                     .map(|symbol| Table { symbol, element }),
             })
         })?
@@ -257,11 +259,15 @@ impl Query<'_> {
         if let Some(target) = next {
             let loc = if let Some(site) = step.via {
                 hop.via = self.sym(site.slot)?;
-                if let Some(table) = site.table {
-                    hop.receiver = self.sym(table.symbol)?;
-                    hop.element = table.element;
+                if let Some(param) = site.parameter {
+                    self.explain_receiver(param, site.slot, target, callers, &mut hop)?;
+                } else {
+                    if let Some(table) = site.table {
+                        hop.receiver = self.sym(table.symbol)?;
+                        hop.element = table.element;
+                    }
+                    hop.evidence = self.explain_call(site, target, callers)?;
                 }
-                hop.evidence = self.explain_call(site, target, callers)?;
                 Some((site.file, site.line))
             } else {
                 step.call_location(self, target)?

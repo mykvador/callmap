@@ -1,4 +1,4 @@
-use super::{Assignment, CallSite, Query, Walk};
+use super::{Assignment, CallSite, Hop, Query, Table, Walk};
 use crate::db::Result;
 use crate::model::{EdgeKind, Kind};
 use rusqlite::{OptionalExtension, params};
@@ -6,6 +6,7 @@ use std::collections::HashSet;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct Required {
+    field: Option<i64>,
     slot: i64,
     target: i64,
 }
@@ -80,6 +81,11 @@ impl Walk<'_, '_> {
         let mut out = Vec::new();
         for (caller, _, _) in self.query.edges(state.id, EdgeKind::Call, true)? {
             match state.required {
+                Some(
+                    need @ Required {
+                        field: Some(field), ..
+                    },
+                ) => self.pass_receiver(caller, need, field, &mut out)?,
                 Some(need) => self.pass(caller, state.id, need, &mut out)?,
                 None => out.push(Step::direct(caller)),
             }
@@ -87,35 +93,93 @@ impl Walk<'_, '_> {
         if self.pointers {
             for slot in self.query.holders(state.id)? {
                 for (caller, _, _) in self.query.edges(slot, EdgeKind::CallVia, true)? {
-                    let sites = self.matching(caller, slot, state.id)?;
-                    let Some(site) = sites
-                        .iter()
-                        .find(|s| s.bound.is_some())
-                        .or(sites.first())
-                        .copied()
-                    else {
-                        continue;
-                    };
-                    let mut node = State::new(caller);
-                    if let Some(param) = self
-                        .query
-                        .parameter(slot, caller)?
-                        .filter(|_| site.bound.is_none())
-                    {
-                        node.required = Some(Required {
-                            slot: param,
-                            target: state.id,
-                        });
+                    let mut seen = HashSet::new();
+                    for site in self.matching(caller, slot, state.id)? {
+                        let mut node = State::new(caller);
+                        if let Some(param) = site.parameter {
+                            node.required = Some(Required {
+                                slot: param,
+                                target: state.id,
+                                field: Some(slot),
+                            });
+                        } else if site.bound.is_none() {
+                            node.required =
+                                self.query.parameter(slot, caller)?.map(|param| Required {
+                                    slot: param,
+                                    target: state.id,
+                                    field: None,
+                                });
+                        }
+                        if seen.insert(node) {
+                            out.push(Step {
+                                node,
+                                via: Some(site),
+                                argument: None,
+                            });
+                        }
                     }
-                    out.push(Step {
-                        node,
-                        via: Some(site),
-                        argument: None,
-                    });
                 }
             }
         }
         Ok(out)
+    }
+
+    fn pass_receiver(
+        &mut self,
+        caller: i64,
+        need: Required,
+        field: i64,
+        out: &mut Vec<Step>,
+    ) -> Result<()> {
+        let mut stmt = self.query.conn.prepare_cached(
+            "SELECT value,file,line,start FROM receiver_args
+             WHERE slot=?1 AND container=?2 ORDER BY file,start",
+        )?;
+        let mut rows = stmt.query([need.slot, caller])?;
+        let mut known = false;
+        while let Some(row) = rows.next()? {
+            known = true;
+            let Some(value) = row.get::<_, Option<i64>>(0)? else {
+                out.push(Step::direct(caller));
+                continue;
+            };
+            let mut node = State::new(caller);
+            if self.query.kind_of(value)? == Some(Kind::Param) {
+                node.required = Some(Required {
+                    slot: value,
+                    ..need
+                });
+            } else {
+                let table = Table {
+                    symbol: value,
+                    element: None,
+                };
+                let targets = self.targets_for(field, Some(table))?;
+                if targets.is_empty() {
+                    out.push(Step::direct(caller));
+                    continue;
+                }
+                if !targets.contains(&need.target) {
+                    continue;
+                }
+            }
+            out.push(Step {
+                node,
+                via: None,
+                argument: Some(Argument {
+                    slot: need.slot,
+                    value,
+                    file: row.get(1)?,
+                    line: row.get(2)?,
+                    start: row.get(3)?,
+                    container: caller,
+                }),
+            });
+        }
+        if !known {
+            out.push(Step::direct(caller));
+        }
+        Ok(())
     }
 
     fn pass(
@@ -141,10 +205,7 @@ impl Walk<'_, '_> {
                     continue;
                 }
                 if let Some(slot) = self.query.parameter(value, caller)? {
-                    node.required = Some(Required {
-                        slot,
-                        target: need.target,
-                    });
+                    node.required = Some(Required { slot, ..need });
                 }
             }
             out.push(Step {
@@ -186,6 +247,46 @@ impl Query<'_> {
                 _ => return Ok(None),
             }
         }
+    }
+
+    pub(super) fn explain_receiver(
+        &self,
+        mut slot: i64,
+        field: i64,
+        target: i64,
+        callers: &[Step],
+        hop: &mut Hop,
+    ) -> Result<()> {
+        let mut table = None;
+        for step in callers.iter().rev() {
+            let Some(arg) = step.argument.filter(|arg| arg.slot == slot) else {
+                break;
+            };
+            let (Some(param), Some(value)) = (self.sym(slot)?, self.sym(arg.value)?) else {
+                break;
+            };
+            slot = arg.value;
+            if value.kind != Kind::Param {
+                table = Some(Table {
+                    symbol: slot,
+                    element: None,
+                });
+                hop.receiver = Some(value.clone());
+            }
+            hop.evidence.push(Assignment {
+                slot: param,
+                value,
+                file: arg.file,
+                line: arg.line,
+                path: self.file_path(arg.file)?,
+            });
+            if table.is_some() {
+                break;
+            }
+        }
+        hop.evidence
+            .extend(self.resolve(field, table, Some(target))?.1);
+        Ok(())
     }
 
     pub(super) fn explain_call(

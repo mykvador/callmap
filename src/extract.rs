@@ -43,12 +43,21 @@ pub struct Assign {
     pub container: u32,
 }
 
+pub struct ReceiverArg {
+    pub slot: u32,
+    pub value: u32,
+    pub container: u32,
+    pub start: u32,
+    pub line: u32,
+}
+
 #[derive(Default)]
 pub struct FileFacts {
     pub path: u32,
     pub shared: bool,
     pub occurrences: Vec<Occurrence>,
     pub assigns: Vec<Assign>,
+    pub receivers: Vec<ReceiverArg>,
 }
 
 pub struct TuFacts {
@@ -158,6 +167,7 @@ struct Extractor<'a> {
     bodies: Vec<Vec<(u32, u32, u32)>>,
     expansions: Vec<(usize, usize)>,
     aliases: HashMap<u32, u32>,
+    parameters: HashSet<u32>,
     table: Option<Table>,
 }
 
@@ -179,6 +189,7 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
         bodies: Vec::new(),
         expansions: Vec::new(),
         aliases: HashMap::new(),
+        parameters: HashSet::new(),
         table: None,
     };
 
@@ -763,6 +774,13 @@ impl Extractor<'_> {
             return None;
         }
         let decl = base.referenced()?;
+        if decl.kind() == CXCursor_ParmDecl && decl.points_to_const_record() {
+            let id = self.symbol(decl);
+            if id != NONE {
+                self.parameters.insert(id);
+                return Some(id);
+            }
+        }
         if decl.kind() != CXCursor_VarDecl {
             return None;
         }
@@ -771,32 +789,39 @@ impl Extractor<'_> {
     }
 
     fn bind_receivers(&mut self) {
-        if self.aliases.is_empty() {
+        if self.aliases.is_empty() && self.parameters.is_empty() {
             return;
         }
         let mut unstable = HashSet::new();
         for file in &self.files {
             for o in &file.occurrences {
-                if o.role & (role::WRITE | role::ADDR) != 0 && self.aliases.contains_key(&o.symbol)
+                if o.role & (role::WRITE | role::ADDR) != 0
+                    && (self.aliases.contains_key(&o.symbol) || self.parameters.contains(&o.symbol))
                 {
                     unstable.insert(o.symbol);
                 }
             }
         }
+        let resolve = |mut id| {
+            while id != NONE {
+                if unstable.contains(&id) {
+                    return NONE;
+                }
+                let Some(&next) = self.aliases.get(&id) else {
+                    break;
+                };
+                id = next;
+            }
+            id
+        };
         for file in &mut self.files {
             for o in &mut file.occurrences {
-                if o.receiver == NONE {
-                    continue;
+                if o.receiver != NONE {
+                    o.receiver = resolve(o.receiver);
                 }
-                let mut base = o.receiver;
-                while let Some(&next) = self.aliases.get(&base) {
-                    if unstable.contains(&base) {
-                        base = NONE;
-                        break;
-                    }
-                    base = next;
-                }
-                o.receiver = base;
+            }
+            for arg in &mut file.receivers {
+                arg.value = resolve(arg.value);
             }
         }
     }
@@ -935,6 +960,28 @@ impl Extractor<'_> {
                         && decl.arg(i as u32).is_function_pointer() =>
                 {
                     self.param_slot(target_id, i as u32, decl)
+                }
+                Some(decl)
+                    if target_id != NONE
+                        && ctx.container != NONE
+                        && arg.points_to_const_record()
+                        && i < decl.arg_count().max(0) as usize
+                        && decl.arg(i as u32).points_to_const_record() =>
+                {
+                    if let Some(loc) = arg.location() {
+                        if let Some(file) = self.slot_for(loc.file) {
+                            let slot = self.param_slot(target_id, i as u32, decl);
+                            let value = self.receiver(*arg).unwrap_or(NONE);
+                            self.files[file].receivers.push(ReceiverArg {
+                                slot,
+                                value,
+                                container: ctx.container,
+                                start: loc.offset,
+                                line: loc.line,
+                            });
+                        }
+                    }
+                    NONE
                 }
                 _ => NONE,
             };
@@ -1186,9 +1233,9 @@ fn param_in_definition(c: Cursor) -> Option<Cursor> {
 pub fn preferred_name(new: &str, old: &str) -> bool {
     let made_up = |n: &str| {
         n.strip_prefix("arg")
-            .is_some_and(|d| d.bytes().all(|b| b.is_ascii_digit()))
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()))
     };
-    (made_up(old), old) > (made_up(new), new)
+    (old.is_empty(), made_up(old), old) > (new.is_empty(), made_up(new), new)
 }
 
 fn param_usr(func_usr: &str, index: u32) -> String {

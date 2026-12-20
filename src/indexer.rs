@@ -489,6 +489,7 @@ fn prepare_reindex(conn: &Connection, units: &HashSet<i64>) -> rusqlite::Result<
         db::touch_assignments(conn, *u)?;
         conn.execute("INSERT INTO replacing VALUES (?1)", [u])?;
         conn.execute("DELETE FROM assigns WHERE unit = ?1", [u])?;
+        conn.execute("DELETE FROM receiver_args WHERE unit = ?1", [u])?;
         conn.execute("UPDATE files SET owner = NULL WHERE owner = ?1", [u])?;
         conn.execute("DELETE FROM unit_deps WHERE unit = ?1", [u])?;
     }

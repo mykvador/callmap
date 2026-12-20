@@ -457,7 +457,15 @@ pub fn stat(path: &str) -> (i64, i64) {
 
 pub fn track_changes(conn: &Connection) -> Result<()> {
     conn.execute_batch(
-        "CREATE TEMP TRIGGER unplaced AFTER UPDATE OF file ON main.symbols
+        "CREATE TEMP TRIGGER count_added_symbols AFTER INSERT ON main.symbols
+         BEGIN
+             UPDATE meta SET value=value+1 WHERE key='symbol_count';
+         END;
+         CREATE TEMP TRIGGER count_removed_symbols AFTER DELETE ON main.symbols
+         BEGIN
+             UPDATE meta SET value=value-1 WHERE key='symbol_count';
+         END;
+         CREATE TEMP TRIGGER unplaced AFTER UPDATE OF file ON main.symbols
          WHEN old.file IS NOT NULL AND new.file IS NULL
          BEGIN
              INSERT OR IGNORE INTO placed VALUES (new.id);
@@ -545,7 +553,7 @@ pub fn rebuild_edges(conn: &Connection, full: bool) -> Result<usize> {
         }
     }
 
-    conn.execute(
+    let removed = conn.execute(
         if full {
             "DELETE FROM edges"
         } else {
@@ -558,7 +566,39 @@ pub fn rebuild_edges(conn: &Connection, full: bool) -> Result<usize> {
     for ((src, dst, kind), (roles, n)) in &edges {
         ins.execute(params![src, dst, *kind as u8, roles, n])?;
     }
+    if !full {
+        conn.execute(
+            "UPDATE meta SET value=value+?1 WHERE key='edge_count'",
+            [edges.len() as i64 - removed as i64],
+        )?;
+    }
     Ok(edges.len())
+}
+
+pub fn totals(conn: &Connection, full: bool) -> Result<(usize, i64)> {
+    if !full {
+        let cached = conn
+            .query_row(
+                "SELECT CAST(e.value AS INTEGER), CAST(s.value AS INTEGER)
+             FROM meta e, meta s WHERE e.key='edge_count' AND s.key='symbol_count'",
+                [],
+                |r| Ok((r.get::<_, i64>(0)? as usize, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some(counts) = cached {
+            return Ok(counts);
+        }
+    }
+    let (edges, symbols): (i64, i64) = conn.query_row(
+        "SELECT (SELECT count(*) FROM edges), (SELECT count(*) FROM symbols)",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    conn.execute(
+        "INSERT OR REPLACE INTO meta VALUES ('edge_count',?1),('symbol_count',?2)",
+        [edges, symbols],
+    )?;
+    Ok((edges as usize, symbols))
 }
 
 pub fn place_symbols(conn: &Connection, full: bool) -> Result<()> {

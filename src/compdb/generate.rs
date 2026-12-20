@@ -4,7 +4,7 @@ use std::process::Command;
 
 use clap::{Args, ValueEnum};
 
-use super::{canonical, load};
+use super::{Database, canonical};
 
 #[derive(Clone, Copy, ValueEnum)]
 enum System {
@@ -163,7 +163,9 @@ impl Generate {
             );
             return Ok(());
         }
-        let units = load(&database).map_err(|e| format!("{}: {e}", database.display()))?;
+        let units = Database::read(&database)
+            .and_then(|db| db.units())
+            .map_err(|e| format!("{}: {e}", database.display()))?;
         if units.is_empty() {
             return Err(format!("no C files in {}", database.display()));
         }

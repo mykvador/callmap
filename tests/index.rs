@@ -773,3 +773,61 @@ void right_copy(void) { send(blue); }
     assert!(names.contains("other") && names.contains("second") && names.contains("relay"));
     let _ = std::fs::remove_dir_all(root);
 }
+
+#[test]
+fn refresh_reuses_commands_and_invalidates_on_flags_and_file_changes() {
+    let root = copy_fixture("devices", "command-cache");
+    let database = root.join("compile_commands.json");
+    let a = root.join("a.c");
+    std::fs::write(&a, "#ifdef ON\nvoid active(void) {}\nvoid entry(void) { active(); }\n#else\nvoid off(void) {}\n#endif\n").unwrap();
+    std::fs::write(root.join("b.c"), "int b;\n").unwrap();
+    let db = |flag: &str, include_b: bool| {
+        let mut entries = vec![
+            serde_json::json!({"file":"a.c","directory":".","arguments":["cc",flag,"-c","a.c"]}),
+        ];
+        if include_b {
+            entries.push(serde_json::json!({"file":"b.c","directory":".","command":"cc -c b.c"}));
+        }
+        std::fs::write(&database, serde_json::to_vec(&entries).unwrap()).unwrap();
+    };
+    let refresh = |parsed: usize| {
+        let output = Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .arg("index")
+            .arg(&root)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let summary = serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+        assert_eq!(summary["parsed"], parsed, "{summary}");
+        let conn = Connection::open(root.join(".callmap/index.db")).unwrap();
+        for table in ["edges", "symbols", "units"] {
+            let n: i64 = conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(summary[table], n, "{table}");
+        }
+        summary
+    };
+    db("-DON", true);
+    refresh(2);
+    assert!(!refresh(0)["changed"].as_bool().unwrap());
+    let original = std::fs::read(&a).unwrap();
+    std::fs::write(&a, "void replacement(void) {}\n").unwrap();
+    refresh(1);
+    std::fs::write(&a, &original).unwrap();
+    refresh(1);
+    assert!(edges(&root).contains(&("entry".into(), CALL, "active".into())));
+    db("-UON", true);
+    refresh(1);
+    assert!(!edges(&root).contains(&("entry".into(), CALL, "active".into())));
+    db("-UON", false);
+    assert_eq!(refresh(0)["units"], 1);
+    db("-DON", true);
+    assert_eq!(refresh(2)["units"], 2);
+    let _ = std::fs::remove_dir_all(root);
+}

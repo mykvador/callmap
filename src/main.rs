@@ -100,18 +100,6 @@ fn index(args: &IndexArgs, json: bool) -> Result<Option<indexer::Changes>, Strin
     let root =
         compdb::canonical(&args.root).map_err(|e| format!("{}: {e}", args.root.display()))?;
     let compdb = args.compdb.clone().or_else(|| compdb::find(&root));
-    let units = match &compdb {
-        Some(path) => compdb::load(path).map_err(|e| format!("{}: {e}", path.display()))?,
-        None => {
-            eprintln!(
-                "no compile_commands.json found, guessing include paths. Try callmap compdb to see build options"
-            );
-            compdb::guess(&root)
-        }
-    };
-    if units.is_empty() {
-        return Err("nothing to index: no .c files".into());
-    }
     let dir = root.join(".callmap");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let jobs = args
@@ -124,7 +112,7 @@ fn index(args: &IndexArgs, json: bool) -> Result<Option<indexer::Changes>, Strin
         jobs,
         verbose: args.verbose,
     };
-    let s = indexer::run(units, &opts)?;
+    let s = indexer::run(&opts)?;
     if json {
         let report = serde_json::json!({
             "units":s.units, "parsed":s.reindexed, "symbols":s.symbols,

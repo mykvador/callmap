@@ -64,7 +64,7 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
             Ok(())
         };
         while recv.recv().is_ok() {
-            while recv.recv_timeout(Duration::from_millis(140)).is_ok() {}
+            while recv.recv_timeout(Duration::from_millis(75)).is_ok() {}
             if let Err(e) = refresh() {
                 eprintln!("watch: {e}");
             }

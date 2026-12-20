@@ -30,38 +30,56 @@ pub fn find(root: &Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
-pub fn load(path: &Path) -> io::Result<Vec<Unit>> {
-    let text = fs::read_to_string(path)?;
-    let entries: Vec<Entry> =
-        serde_json::from_str(&text).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+pub struct Database {
+    path: PathBuf,
+    text: String,
+}
 
-    let db = canonical(path)?;
-    let base = db.parent().unwrap_or(Path::new("."));
-    let mut flags = Flags::new();
-    let mut seen = BTreeSet::new();
-    let mut units = Vec::new();
-    for e in entries {
-        if !is_c_source(&e.file) {
-            continue;
-        }
-        let dir = base.join(e.directory);
-        let raw = e
-            .arguments
-            .filter(|args| !args.is_empty())
-            .or_else(|| e.command.as_deref().map(split_command))
-            .unwrap_or_default();
-        if raw.is_empty() {
-            continue;
-        }
-        let file = absolute(&dir, &e.file);
-        if seen.insert(file.clone()) {
-            units.push(Unit {
-                args: flags.sanitize(&raw, &dir),
-                file,
-            });
-        }
+impl Database {
+    pub fn read(path: &Path) -> io::Result<Self> {
+        let path = canonical(path)?;
+        let text = fs::read_to_string(&path)?;
+        Ok(Self { path, text })
     }
-    Ok(units)
+
+    pub fn key(&self, root: &Path) -> String {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        (root, &self.path, &self.text, defaults()).hash(&mut hash);
+        format!("1:{:016x}", hash.finish())
+    }
+
+    pub fn units(&self) -> io::Result<Vec<Unit>> {
+        let entries: Vec<Entry> = serde_json::from_str(&self.text)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+
+        let base = self.path.parent().unwrap_or(Path::new("."));
+        let mut flags = Flags::new();
+        let mut seen = BTreeSet::new();
+        let mut units = Vec::new();
+        for e in entries {
+            if !is_c_source(&e.file) {
+                continue;
+            }
+            let dir = base.join(e.directory);
+            let raw = e
+                .arguments
+                .filter(|args| !args.is_empty())
+                .or_else(|| e.command.as_deref().map(split_command))
+                .unwrap_or_default();
+            if raw.is_empty() {
+                continue;
+            }
+            let file = absolute(&dir, &e.file);
+            if seen.insert(file.clone()) {
+                units.push(Unit {
+                    args: flags.sanitize(&raw, &dir),
+                    file,
+                });
+            }
+        }
+        Ok(units)
+    }
 }
 
 pub fn guess(root: &Path) -> Vec<Unit> {

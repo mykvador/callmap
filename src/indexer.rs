@@ -5,10 +5,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::clang;
-use crate::compdb::Unit;
+use crate::compdb::{self, Database, Unit};
 use crate::db;
 use crate::extract::{self, Claims, TuFacts};
 use crate::model::flag;
@@ -62,7 +62,7 @@ enum Done {
     Failed(i64, PathBuf, String),
 }
 
-pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
+pub fn run(opts: &Options) -> Result<Summary, String> {
     let started = Instant::now();
     let lib = clang::load()?;
     let conn = db::open_rw(&opts.db).map_err(|e| format!("{}: {e}", opts.db.display()))?;
@@ -77,12 +77,23 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         CREATE TEMP TABLE changed(id INTEGER PRIMARY KEY);",
     )
     .map_err(sql)?;
-    let (mut jobs, changed) = plan(&conn, &units).map_err(sql)?;
+    let prepared = input(&conn, opts)?;
+    let units = match &prepared {
+        Some(entries) => entries.len(),
+        None => conn
+            .query_row("SELECT count(*) FROM units", [], |r| r.get::<_, i64>(0))
+            .map_err(sql)? as usize,
+    };
+    if units == 0 {
+        return Err("nothing to index: no .c files".into());
+    }
+    let (mut jobs, changed) = plan(&conn, prepared.as_deref(), units).map_err(sql)?;
+    drop(prepared);
     let mut timings = Timings {
         plan: started.elapsed().as_secs_f64(),
         ..Timings::default()
     };
-    let full = jobs.len() == units.len();
+    let full = jobs.len() == units;
     let mut reindexed = 0;
     let mut ambiguous: HashSet<(u8, String)> = serde_json::from_str(
         &conn
@@ -168,16 +179,14 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         }
         let now = Instant::now();
         let occurrences = db::reference_count(&conn, full)?;
+        let (edges, symbols) = db::totals(&conn, full)?;
         conn.execute_batch("COMMIT")?;
         if changed {
-            if parsed.len() * 10 >= units.len() {
-                conn.execute_batch("ANALYZE")?;
+            if parsed.len() * 10 >= units {
+                conn.execute_batch("PRAGMA analysis_limit=1000; ANALYZE")?;
             }
             conn.execute_batch("PRAGMA wal_checkpoint(PASSIVE)")?;
         }
-        let edges =
-            conn.query_row("SELECT count(*) FROM edges", [], |r| r.get::<_, i64>(0))? as usize;
-        let symbols = conn.query_row("SELECT count(*) FROM symbols", [], |r| r.get(0))?;
         timings.commit = now.elapsed().as_secs_f64();
         Ok((edges, symbols, occurrences))
     };
@@ -190,7 +199,7 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
         .map_err(sql)?;
     let changes = if !changed {
         None
-    } else if full || parsed.len() * 10 >= units.len() {
+    } else if full || parsed.len() * 10 >= units {
         Some(Changes::All)
     } else {
         let mut ids = conn
@@ -205,7 +214,7 @@ pub fn run(units: Vec<Unit>, opts: &Options) -> Result<Summary, String> {
     };
     Ok(Summary {
         changes,
-        units: units.len(),
+        units,
         reindexed,
         failed,
         with_errors,
@@ -287,16 +296,43 @@ fn parse(
     Ok(round)
 }
 
-fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<(Vec<Job>, bool)> {
-    let mut known: HashMap<(String, String), i64> = HashMap::new();
-    {
-        let mut st = conn.prepare("SELECT id, file, args FROM units")?;
-        let mut rows = st.query([])?;
-        while let Some(r) = rows.next()? {
-            known.insert((r.get(1)?, r.get(2)?), r.get(0)?);
-        }
+fn input(conn: &Connection, opts: &Options) -> Result<Option<Vec<Unit>>, String> {
+    let Some(path) = &opts.compdb else {
+        eprintln!(
+            "no compile_commands.json found, guessing include paths. Try callmap compdb to see build options"
+        );
+        conn.execute("DELETE FROM meta WHERE key='commands_key'", [])
+            .map_err(|e| e.to_string())?;
+        return Ok(Some(compdb::guess(&opts.root)));
+    };
+    let error = |e| format!("{}: {e}", path.display());
+    let database = Database::read(path).map_err(error)?;
+    let key = database.key(&opts.root);
+    let cached: Option<String> = conn
+        .query_row(
+            "SELECT value FROM meta WHERE key='commands_key'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())?;
+    if cached.as_ref() == Some(&key) {
+        return Ok(None);
     }
+    let units = database.units().map_err(error)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO meta VALUES('commands_key',?1)",
+        [key],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(Some(units))
+}
 
+fn plan(
+    conn: &Connection,
+    entries: Option<&[Unit]>,
+    total: usize,
+) -> rusqlite::Result<(Vec<Job>, bool)> {
     let mut changed_files = HashSet::new();
     {
         let mut st = conn.prepare("SELECT id, path, mtime, size FROM files")?;
@@ -338,6 +374,26 @@ fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<(Vec<Job>, bool)>
             dirty.insert(r.get(0)?);
         }
     }
+    let Some(units) = entries else {
+        if dirty.is_empty() {
+            return Ok((Vec::new(), false));
+        }
+        if dirty.len() < total {
+            db::track_changes(conn)?;
+        }
+        let mut jobs = requeue(conn, dirty)?;
+        jobs.sort_unstable_by(|a, b| a.file.cmp(&b.file));
+        return Ok((jobs, true));
+    };
+    let mut known: HashMap<(String, String), i64> = HashMap::new();
+    {
+        let mut st = conn.prepare("SELECT id, file, args FROM units")?;
+        let mut rows = st.query([])?;
+        while let Some(r) = rows.next()? {
+            known.insert((r.get(1)?, r.get(2)?), r.get(0)?);
+        }
+    }
+
     let mut jobs = Vec::new();
     let mut live = HashSet::new();
     for unit in units {
@@ -370,7 +426,7 @@ fn plan(conn: &Connection, units: &[Unit]) -> rusqlite::Result<(Vec<Job>, bool)>
         .collect();
     dirty.extend(&gone);
 
-    if !dirty.is_empty() && jobs.len() < units.len() {
+    if !dirty.is_empty() && jobs.len() < total {
         db::track_changes(conn)?;
     }
     prepare_reindex(conn, &dirty)?;

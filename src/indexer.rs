@@ -62,7 +62,7 @@ enum Done {
     Failed(i64, PathBuf, String),
 }
 
-pub fn run(opts: &Options) -> Result<Summary, String> {
+pub fn run(opts: &Options, mut session: Option<&mut clang::Session>) -> Result<Summary, String> {
     let started = Instant::now();
     let lib = clang::load()?;
     let conn = db::open_rw(&opts.db).map_err(|e| format!("{}: {e}", opts.db.display()))?;
@@ -87,7 +87,8 @@ pub fn run(opts: &Options) -> Result<Summary, String> {
     if units == 0 {
         return Err("nothing to index: no .c files".into());
     }
-    let (mut jobs, changed) = plan(&conn, prepared.as_deref(), units).map_err(sql)?;
+    let (mut jobs, changed) =
+        plan(&conn, prepared.as_deref(), units, session.as_deref_mut()).map_err(sql)?;
     drop(prepared);
     let mut timings = Timings {
         plan: started.elapsed().as_secs_f64(),
@@ -136,7 +137,16 @@ pub fn run(opts: &Options) -> Result<Summary, String> {
             claims.ambiguous.clone_from(&ambiguous);
             timings.ownership += now.elapsed().as_secs_f64();
             let now = Instant::now();
-            let round = parse(&lib, &conn, &jobs, claims, opts, &mut progress).map_err(sql)?;
+            let round = parse(
+                &lib,
+                &conn,
+                &jobs,
+                claims,
+                opts,
+                &mut progress,
+                session.as_deref_mut(),
+            )
+            .map_err(sql)?;
             timings.parse += now.elapsed().as_secs_f64();
             failed.extend(round.failed);
             let now = Instant::now();
@@ -237,7 +247,16 @@ fn parse(
     claims: Claims,
     opts: &Options,
     progress: &mut Progress,
+    session: Option<&mut clang::Session>,
 ) -> rusqlite::Result<Round> {
+    if let (Some(session), [job]) = (session, jobs) {
+        if let Ok(tu) = session.parse(&job.file, &job.args) {
+            let facts = extract::extract(tu, job.id as u32, &opts.root, &claims);
+            db::Writer::new(conn)?.write(job.id, &facts, &claims)?;
+            progress.tick(Some(&job.file), &opts.root);
+            return Ok(Round { failed: Vec::new() });
+        }
+    }
     let next = AtomicUsize::new(0);
     let workers = opts.jobs.clamp(1, jobs.len());
     let (tx, rx) = mpsc::sync_channel::<Done>(workers * 2);
@@ -332,6 +351,7 @@ fn plan(
     conn: &Connection,
     entries: Option<&[Unit]>,
     total: usize,
+    mut session: Option<&mut clang::Session>,
 ) -> rusqlite::Result<(Vec<Job>, bool)> {
     let mut changed_files = HashSet::new();
     {
@@ -343,6 +363,9 @@ fn plan(
             let path: String = r.get(1)?;
             let (mtime, size) = db::stat(&path);
             if (mtime, size) != (r.get(2)?, r.get(3)?) {
+                if let Some(cache) = session.as_deref_mut() {
+                    cache.invalidate(Path::new(&path));
+                }
                 changed_files.insert(id);
                 up.execute(params![id, mtime, size])?;
             }

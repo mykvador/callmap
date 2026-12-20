@@ -2,7 +2,7 @@
 
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_uint, c_void};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::Arc;
 
@@ -67,6 +67,15 @@ impl Index {
     }
 
     pub fn parse(&self, file: &Path, args: &[String]) -> Result<Tu, CXErrorCode> {
+        self.parse_with(file, args, 0)
+    }
+
+    fn parse_with(
+        &self,
+        file: &Path,
+        args: &[String],
+        extra: CXTranslationUnit_Flags,
+    ) -> Result<Tu, CXErrorCode> {
         let file = CString::new(file.to_string_lossy().as_bytes())
             .map_err(|_| CXError_InvalidArguments)?;
         let args: Vec<CString> = args
@@ -75,7 +84,8 @@ impl Index {
             .collect::<Result<_, _>>()
             .map_err(|_| CXError_InvalidArguments)?;
         let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
-        let flags = CXTranslationUnit_DetailedPreprocessingRecord
+        let flags = extra
+            | CXTranslationUnit_DetailedPreprocessingRecord
             | CXTranslationUnit_KeepGoing
             | CXTranslationUnit_IgnoreNonErrorsFromIncludedFiles;
         let mut tu = ptr::null_mut();
@@ -105,6 +115,63 @@ impl Drop for Index {
     }
 }
 
+pub struct Session {
+    recent: Option<(PathBuf, Vec<String>, Tu)>,
+    index: Index,
+}
+
+impl Session {
+    pub fn new(lib: &Library) -> Option<Self> {
+        type CreateIndex = unsafe extern "C" fn(*const CXIndexOptions) -> CXIndex;
+        let options = CXIndexOptions {
+            Size: size_of::<CXIndexOptions>() as u32,
+            flags: CXIndexOptions_StorePreamblesInMemory,
+            ..Default::default()
+        };
+        let index = unsafe {
+            let library = libloading::Library::new(lib.path()).ok()?;
+            let create = library
+                .get::<CreateIndex>(b"clang_createIndexWithOptions")
+                .ok()?;
+            create(&options)
+        };
+        if index.is_null() {
+            return None;
+        }
+        Some(Self {
+            recent: None,
+            index: Index(index),
+        })
+    }
+
+    pub fn invalidate(&mut self, changed: &Path) {
+        if self
+            .recent
+            .as_ref()
+            .is_some_and(|(path, _, _)| path != changed)
+        {
+            self.recent = None;
+        }
+    }
+
+    pub fn parse(&mut self, file: &Path, args: &[String]) -> Result<&Tu, CXErrorCode> {
+        self.recent
+            .take_if(|(source, options, tu)| source != file || args != options || !tu.reparse());
+        match &mut self.recent {
+            Some((_, _, tu)) => Ok(tu),
+            slot @ None => {
+                let tu = self.index.parse_with(
+                    file,
+                    args,
+                    CXTranslationUnit_PrecompiledPreamble
+                        | CXTranslationUnit_CreatePreambleOnFirstParse,
+                )?;
+                Ok(&slot.insert((file.to_owned(), args.to_owned(), tu)).2)
+            }
+        }
+    }
+}
+
 pub struct Tu(CXTranslationUnit);
 
 #[derive(Default)]
@@ -116,6 +183,17 @@ pub struct Diagnostics {
 }
 
 impl Tu {
+    fn reparse(&mut self) -> bool {
+        unsafe {
+            clang_reparseTranslationUnit(
+                self.0,
+                0,
+                ptr::null_mut(),
+                clang_defaultReparseOptions(self.0),
+            ) == 0
+        }
+    }
+
     pub fn cursor(&self) -> Cursor {
         Cursor(unsafe { clang_getTranslationUnitCursor(self.0) })
     }

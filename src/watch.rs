@@ -1,6 +1,6 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use notify::{EventKind, RecursiveMode, Watcher};
 
@@ -43,8 +43,9 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
     std::thread::spawn(move || {
         let _watcher = watcher;
         clang::attach(&lib);
-        let refresh = || -> Result<(), String> {
-            let Some(changes) = index(&args, false)? else {
+        let mut session = clang::Session::new(&lib);
+        let mut refresh = || -> Result<(), String> {
+            let Some(changes) = index(&args, false, session.as_mut())? else {
                 return Ok(());
             };
             let conn = db::open_ro(&db).map_err(|e| e.to_string())?;
@@ -64,7 +65,10 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
             Ok(())
         };
         while recv.recv().is_ok() {
-            while recv.recv_timeout(Duration::from_millis(75)).is_ok() {}
+            let first = Instant::now();
+            while first.elapsed() < Duration::from_millis(250)
+                && recv.recv_timeout(Duration::from_millis(40)).is_ok()
+            {}
             if let Err(e) = refresh() {
                 eprintln!("watch: {e}");
             }

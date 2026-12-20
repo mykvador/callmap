@@ -960,13 +960,16 @@ void stores_and_calls(void){callback(a); a();}
         )
         .unwrap();
         let db = root.join("index.db");
-        indexer::run(&indexer::Options {
-            root: root.clone(),
-            db: db.clone(),
-            compdb: None,
-            jobs: 1,
-            verbose: false,
-        })
+        indexer::run(
+            &indexer::Options {
+                root: root.clone(),
+                db: db.clone(),
+                compdb: None,
+                jobs: 1,
+                verbose: false,
+            },
+            None,
+        )
         .unwrap();
         let conn = db::open_ro(&db).unwrap();
         let q = Query::new(&conn, &root);

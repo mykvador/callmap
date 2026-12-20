@@ -82,7 +82,7 @@ fn main() -> ExitCode {
     }
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Index { args, json } => index(&args, json).map(|_| ()),
+        Command::Index { args, json } => index(&args, json, None).map(|_| ()),
         Command::Open(args) => open(args),
         Command::Compdb(args) => args.prepare(),
         Command::Read(request) => request.run(),
@@ -96,7 +96,11 @@ fn main() -> ExitCode {
     }
 }
 
-fn index(args: &IndexArgs, json: bool) -> Result<Option<indexer::Changes>, String> {
+fn index(
+    args: &IndexArgs,
+    json: bool,
+    session: Option<&mut clang::Session>,
+) -> Result<Option<indexer::Changes>, String> {
     let root =
         compdb::canonical(&args.root).map_err(|e| format!("{}: {e}", args.root.display()))?;
     let compdb = args.compdb.clone().or_else(|| compdb::find(&root));
@@ -112,7 +116,7 @@ fn index(args: &IndexArgs, json: bool) -> Result<Option<indexer::Changes>, Strin
         jobs,
         verbose: args.verbose,
     };
-    let s = indexer::run(&opts)?;
+    let s = indexer::run(&opts, session)?;
     if json {
         let report = serde_json::json!({
             "units":s.units, "parsed":s.reindexed, "symbols":s.symbols,
@@ -146,7 +150,7 @@ fn index(args: &IndexArgs, json: bool) -> Result<Option<indexer::Changes>, Strin
 }
 
 fn open(args: OpenArgs) -> Result<(), String> {
-    index(&args.index, false)?;
+    index(&args.index, false, None)?;
     let root = compdb::canonical(&args.index.root)
         .map_err(|e| format!("{}: {e}", args.index.root.display()))?;
     let db = root.join(".callmap/index.db");

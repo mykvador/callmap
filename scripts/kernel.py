@@ -17,7 +17,18 @@ def run(binary, root, *args):
     return data
 
 
+def sample_sites(root, sample, length=None):
+    with sqlite3.connect(root / ".callmap/index.db") as conn:
+        return conn.execute(
+            "SELECT o.rowid FROM occurrences o JOIN units u ON o.unit=u.id "
+            "WHERE u.file=? AND o.start<? AND o.file=(SELECT id FROM files WHERE path=?) "
+            "ORDER BY o.rowid",
+            (str(sample), length if length is not None else sample.stat().st_size, str(sample)),
+        ).fetchall()
+
+
 def live_edits(binary, root, sample):
+    baseline = sample_sites(root, sample)
     started = time.monotonic()
     original = sample.read_bytes()
     command = [binary, "open", root, "--watch", "--port", "0", "--no-browser"]
@@ -42,11 +53,12 @@ def live_edits(binary, root, sample):
         overview_seconds = time.monotonic() - started
         assert not overview["broken"]
         edits = []
-        for i in range(4):
+        trials = 5
+        for i in range(trials + 1):
             name = f"callmap_live_{i}"
             code = f"\nstatic void {name}(void) {{}}\nstatic void callmap_from(void) {{ {name}(); }}\n"
             start = time.monotonic()
-            sample.write_bytes(original + code.encode() if i < 3 else original)
+            sample.write_bytes(original + code.encode() if i < trials else original)
             while get("revision") == revision:
                 if time.monotonic() - start > 30:
                     raise TimeoutError("index revision did not change")
@@ -54,7 +66,7 @@ def live_edits(binary, root, sample):
             revision = get("revision")
             hits = [row for row in get("search?q=callmap_live_") if row["name"].startswith("callmap_live_")]
             elapsed = round(time.monotonic() - start, 4)
-            if i == 3:
+            if i == trials:
                 assert not hits
                 break
             assert [hit["name"] for hit in hits] == [name], hits
@@ -63,11 +75,14 @@ def live_edits(binary, root, sample):
             assert len(path["routes"][0]) == 2
             edits.append(elapsed)
             print("Live refresh", elapsed, "s", flush=True)
+        assert sample_sites(root, sample) == baseline
         return {
+            "unchanged_sites": len(baseline),
             "startup_seconds": round(startup, 4),
             "overview_seconds": round(overview_seconds, 4),
             "edit_to_search_seconds": edits,
             "median_edit_to_search_seconds": statistics.median(edits),
+            "median_after_first_seconds": statistics.median(edits[1:]),
         }
     finally:
         process.terminate()
@@ -103,16 +118,7 @@ def benchmark(binary, root):
     timings = []
     original = sample.read_bytes()
 
-    def original_sites():
-        with sqlite3.connect(root / ".callmap/index.db") as conn:
-            return conn.execute(
-                "SELECT o.rowid FROM occurrences o JOIN units u ON o.unit=u.id "
-                "WHERE u.file=? AND o.start<? AND o.file=(SELECT id FROM files WHERE path=?) "
-                "ORDER BY o.rowid",
-                (str(sample), len(original), str(sample)),
-            ).fetchall()
-
-    baseline = original_sites()
+    baseline = sample_sites(root, sample)
     assert len(baseline) > 100
     try:
         for i in range(3):
@@ -122,7 +128,7 @@ def benchmark(binary, root):
             edit = index()
             print("One edit", edit, flush=True)
             assert edit["parsed"] == 1 and not edit["broken"]
-            assert original_sites() == baseline
+            assert sample_sites(root, sample, len(original)) == baseline
             added = run(binary, root, "path", "callmap_entry", function)
             assert len(added["routes"][0]) == 2
             edits.append(edit["wall_seconds"])
@@ -168,6 +174,20 @@ def benchmark(binary, root):
     }
 
 
+def check_write_path(binary, root):
+    route = run(binary, root, "path", "ksys_write@fs/read_write.c",
+                "ext4_file_write_iter@fs/ext4/file.c", "--indirect",
+                "--via", "vfs_write@fs/read_write.c", "--via", "new_sync_write@fs/read_write.c")
+    assert route["routes"] and not route["limited"], route
+    hops = route["routes"][0]
+    names = [h["sym"]["name"] for h in hops]
+    assert names == ["ksys_write", "vfs_write", "new_sync_write", "ext4_file_write_iter"], names
+    assert hops[2]["via"]["name"] == "write_iter"
+    assert any(e["value"]["name"] == names[-1] for e in hops[2]["evidence"])
+    print("Ext4 path", names, route["wall_seconds"], "s")
+    return {"wall_seconds": route["wall_seconds"], "steps": hops}
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Measure a disposable Linux kernel build")
     parser.add_argument("binary", type=Path)
@@ -179,3 +199,10 @@ if __name__ == "__main__":
     args.output.write_text(json.dumps(summary, indent=2) + "\n")
     summary["watch"] = live_edits(binary, root, root / "kernel/fork.c")
     args.output.write_text(json.dumps(summary, indent=2) + "\n")
+    final = run(binary, root, "index")
+    assert final["parsed"] == 0
+    for key in ("symbols", "references", "edges", "broken"):
+        assert final[key] == summary["first"][key], (key, final[key], summary["first"][key])
+    if (root / "fs/ext4/file.o").is_file():
+        summary["ext4"] = check_write_path(binary, root)
+        args.output.write_text(json.dumps(summary, indent=2) + "\n")

@@ -1,6 +1,6 @@
 use super::access::{Access, Users};
 use super::arguments::{State, Step};
-use super::{Hop, Query, Walk};
+use super::{Binding, Hop, Query, Walk};
 use crate::{db::Result, model::Kind};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
@@ -44,6 +44,57 @@ struct Search<'q, 'c> {
 }
 
 impl Search<'_, '_> {
+    fn bindings(&self, chain: &[Step], i: usize, hop: &mut Hop) -> Result<()> {
+        if i == 0
+            || i + 1 >= chain.len()
+            || chain[i].via.is_none()
+            || !chain[i - 1].passes_argument()
+        {
+            return Ok(());
+        }
+        let q = self.walk.query;
+        let mut prefix = chain[..i].to_vec();
+        for at in (0..i).rev() {
+            let step = chain[at];
+            if !step.passes_argument() {
+                break;
+            }
+            let next = chain[at + 1].node;
+            let Some(candidates) = self.next.get(&next) else {
+                continue;
+            };
+            for &other in candidates.iter().filter(|s| step.other_binding(**s)) {
+                if hop.bindings.len() == 16 {
+                    hop.more_bindings = true;
+                    return Ok(());
+                }
+                let Some((file, line)) = other.call_location(q, next.id)? else {
+                    continue;
+                };
+                prefix[at] = other;
+                let alt = q.hop(
+                    hop.sym.clone(),
+                    chain[i],
+                    Some(chain[i + 1].node.id),
+                    &prefix,
+                )?;
+                prefix[at] = step;
+                if alt.evidence.is_empty() {
+                    continue;
+                }
+                hop.bindings.push(Binding {
+                    at,
+                    file,
+                    line,
+                    path: q.file_path(file)?,
+                    receiver: alt.receiver,
+                    evidence: alt.evidence,
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn shortest(
         &mut self,
         start: Step,
@@ -233,7 +284,7 @@ impl Query<'_> {
                     };
                     let next = chain.get(i + 1).map(|e| e.node.id);
                     let site = search.users.get(&sym.id).filter(|_| next == Some(to));
-                    let hop = if let Some(user) = site {
+                    let mut hop = if let Some(user) = site {
                         let mut hop = self.hop(sym, *step, None, &[])?;
                         hop.file = Some(user.first.file);
                         hop.line = Some(user.first.line);
@@ -243,6 +294,7 @@ impl Query<'_> {
                     } else {
                         self.hop(sym, *step, next, &chain[..i])?
                     };
+                    search.bindings(&chain, i, &mut hop)?;
                     path.push(hop);
                 }
                 routes.push(path);

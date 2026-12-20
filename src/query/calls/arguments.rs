@@ -23,7 +23,7 @@ impl State {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Argument {
     slot: i64,
     value: i64,
@@ -47,6 +47,21 @@ impl Step {
             via: None,
             argument: None,
         }
+    }
+
+    pub fn passes_argument(self) -> bool {
+        self.argument.is_some()
+    }
+
+    pub fn other_binding(self, candidate: Self) -> bool {
+        let (Some(a), Some(b)) = (self.argument, candidate.argument) else {
+            return false;
+        };
+        self.node == candidate.node
+            && a != b
+            && a.slot == b.slot
+            && a.container == self.node.id
+            && b.container == self.node.id
     }
 
     pub fn call_location(self, q: &Query, dst: i64) -> Result<Option<(i64, i64)>> {

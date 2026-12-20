@@ -229,3 +229,9 @@
 @media (max-width: 699px) {
   .playback .tool { min-width: 36px; min-height: 36px }
 }
+
+.binding-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 10px 0; color: var(--ink-2) }
+.binding-picker select {
+  max-width: 100%; min-width: 0; padding: 6px 8px; font: 12px var(--mono);
+  color: var(--ink); background: var(--panel); border: 1px solid var(--rule-2); border-radius: 6px;
+}

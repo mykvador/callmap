@@ -7,6 +7,7 @@ import { access, label } from "./names.ts";
 
 import { tool } from "./icons.ts";
 import { playback, type Frame } from "./playback.ts";
+import { chooseBindings } from "./bindings.ts";
 import { binding, describe, report, type Traces } from "./traces.ts";
 import { download } from "./flow-export.ts";
 
@@ -218,7 +219,7 @@ export function pathView(
       }
       expand(false);
       title.textContent = fields.map((field) => field.input.value).join(" → ");
-      const show = (active: number) => {
+      const show = (active: number, expanded?: number) => {
         const tabs = h("div", { class: "route-tabs", "aria-label": "Alternative paths" });
         if (routes.length > 1)
           routes.forEach((route, index) => {
@@ -230,8 +231,8 @@ export function pathView(
                   onclick: () => {
                     query.delete("step");
                     query.delete("proof");
+                    query.delete("binding");
                     query.set("route", String(index));
-                    history.replaceState(history.state, "", location.hash.split("?")[0] + "?" + query);
                     show(index);
                   },
                 },
@@ -240,7 +241,7 @@ export function pathView(
               ),
             );
           });
-        const hops = routes[active];
+        const { hops, picker, selected } = chooseBindings(routes[active], query);
         const count = hops.length - 1;
         const unit = mode.select.hidden ? "call" : "step";
         const summary = h(
@@ -249,6 +250,11 @@ export function pathView(
           count === 0 ? "Same function" : count + " " + unit + (count === 1 ? "" : "s"),
           h("small", null, hops.some((s) => s.via) ? "Possible path" : "Direct path"),
         );
+        function updateHash() {
+          const hash = location.hash.split("?")[0] + (query.size ? "?" + query : "");
+          if (hash !== location.hash) history.replaceState(history.state, "", hash);
+        }
+        updateHash();
         const trace = () => describe(hops, location.hash);
         const mark = tool("bookmark", "Save path (B)", () => {
           const persisted = traces.toggle(trace());
@@ -278,8 +284,7 @@ export function pathView(
           else query.delete("proof");
           if (index > 0) query.set("step", String(index));
           else query.delete("step");
-          const hash = location.hash.split("?")[0] + (query.size ? "?" + query : "");
-          history.replaceState(history.state, "", hash);
+          updateHash();
           traces.visit(trace());
         }
         const steps = h("ol");
@@ -338,8 +343,23 @@ export function pathView(
             hop.via
               ? h(
                   "details",
-                  { class: "via" },
-                  h("summary", null, binding(hop), h("span", null, "Why?")),
+                  { class: "via", open: expanded === i || selected.has(i) },
+                  h(
+                    "summary",
+                    null,
+                    binding(hop),
+                    h(
+                      "span",
+                      null,
+                      hop.bindings?.length
+                        ? "Why? · " +
+                            (hop.bindings.length + 1) +
+                            (hop.more_bindings ? "+" : "") +
+                            " call sites"
+                        : "Why?",
+                    ),
+                  ),
+                  picker(i, () => show(active, i)),
                   h(
                     "p",
                     null,

@@ -26,6 +26,17 @@ pub struct Assignment {
 }
 
 #[derive(Serialize)]
+pub struct Binding {
+    pub at: usize,
+    pub file: i64,
+    pub line: i64,
+    pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receiver: Option<Sym>,
+    pub evidence: Vec<Assignment>,
+}
+
+#[derive(Serialize)]
 pub struct Hop {
     pub sym: Sym,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -40,6 +51,10 @@ pub struct Hop {
     pub element: Option<u32>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub evidence: Vec<Assignment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub bindings: Vec<Binding>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub more_bindings: bool,
 }
 
 #[derive(Clone, Copy, Eq, PartialEq, Hash)]
@@ -255,6 +270,8 @@ impl Query<'_> {
             receiver: None,
             element: None,
             evidence: Vec::new(),
+            bindings: Vec::new(),
+            more_bindings: false,
         };
         if let Some(target) = next {
             let loc = if let Some(site) = step.via {

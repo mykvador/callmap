@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use crate::model::role;
-use crate::query::{Hop, Impact, Item, Neighborhood, Report, Routes};
+use crate::query::{Assignment, Hop, Impact, Item, Neighborhood, Report, Routes};
 use crate::search::Hit;
 
 fn access(roles: u16) -> String {
@@ -56,7 +56,7 @@ pub fn doctor(out: &mut impl Write, r: &Report) -> io::Result<()> {
     )?;
     writeln!(
         out,
-        "{} of {} units without errors, {} failed to parse, {} errors",
+        "Units without errors: {}/{}. Failed to parse: {}. Errors: {}",
         r.units - r.broken,
         r.units,
         r.failed,
@@ -144,6 +144,20 @@ pub fn routes(out: &mut impl Write, r: &Routes) -> io::Result<()> {
     Ok(())
 }
 
+fn assignments(out: &mut impl Write, evidence: &[Assignment], indent: &str) -> io::Result<()> {
+    for proof in evidence {
+        writeln!(
+            out,
+            "{indent}{} <- {} at {}:{}",
+            proof.slot.qualified(),
+            proof.value.qualified(),
+            proof.path,
+            proof.line
+        )?;
+    }
+    Ok(())
+}
+
 fn step(out: &mut impl Write, hop: &Hop) -> io::Result<()> {
     let file = hop.path.as_deref().unwrap_or("external");
     let line = hop.line.map(|n| format!(":{n}")).unwrap_or_default();
@@ -166,15 +180,13 @@ fn step(out: &mut impl Write, hop: &Hop) -> io::Result<()> {
         }
     }
     writeln!(out)?;
-    for proof in &hop.evidence {
-        writeln!(
-            out,
-            "    {} <- {} at {}:{}",
-            proof.slot.qualified(),
-            proof.value.qualified(),
-            proof.path,
-            proof.line
-        )?;
+    assignments(out, &hop.evidence, "    ")?;
+    for option in &hop.bindings {
+        writeln!(out, "    alternative at {}:{}", option.path, option.line)?;
+        assignments(out, &option.evidence, "      ")?;
+    }
+    if hop.more_bindings {
+        writeln!(out, "    additional call sites omitted")?;
     }
     Ok(())
 }
@@ -182,18 +194,21 @@ fn step(out: &mut impl Write, hop: &Hop) -> io::Result<()> {
 pub fn impact(out: &mut impl Write, r: &Impact, offset: usize) -> io::Result<()> {
     writeln!(
         out,
-        "{}: {} direct, {} total, {} files, {} via pointers",
+        "{}: {} immediate, {} total, {} {}, {} via pointers",
         r.symbol.qualified(),
         r.immediate,
         r.total,
         r.files,
+        if r.files == 1 { "file" } else { "files" },
         r.possible
     )?;
     for row in &r.rows {
         let via = if row.possible { " possible" } else { "" };
+        let roles = access(row.roles);
+        let gap = if roles.is_empty() { "" } else { "  " };
         writeln!(
             out,
-            "  {}  {}  {}{via}  {}",
+            "  {}  {}  {}{via}{gap}{roles}",
             row.depth,
             row.sym.qualified(),
             row.site
@@ -202,8 +217,7 @@ pub fn impact(out: &mut impl Write, r: &Impact, offset: usize) -> io::Result<()>
                     .path
                     .as_ref()
                     .map(|path| format!("{path}:{}", site.line)))
-                .unwrap_or_else(|| row.sym.location()),
-            access(row.roles)
+                .unwrap_or_else(|| row.sym.location())
         )?;
     }
     if offset.saturating_add(r.rows.len()) < r.matches {

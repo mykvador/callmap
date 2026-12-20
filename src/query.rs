@@ -8,7 +8,7 @@ mod diagnostics;
 mod overview;
 mod selector;
 
-pub use calls::{Access, Hop, Impact, PathOptions, Routes};
+pub use calls::{Access, Assignment, Hop, Impact, PathOptions, Routes};
 pub use diagnostics::Report;
 
 use rusqlite::{Connection, OptionalExtension, params};

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { binding, describe, report } from "../web/src/traces.ts";
+import { chooseBindings } from "../web/src/bindings.ts";
 import { matches } from "../web/src/find.ts";
 
 const main = { name: "main", id: 3, path: "main.c", kind: "function" };
@@ -49,6 +50,31 @@ test("a report keeps table indexes, uncertainty and assignment evidence", () => 
   assert.match(field, /writes/);
   assert.match(field, /ops\.fire/);
   assert.doesNotMatch(field, /may call/);
+});
+
+test("alternative call sites keep their own evidence, bookmarks and reports", () => {
+  const source = { sym: main, file: 2, path: "main.c", line: 18 };
+  const invoke = { id: 8, name: "invoke", kind: "function" };
+  const evidence = [{ slot, value: tick, path: "main.c", file: 2, line: 21 }];
+  const bindings = [{ at: 0, file: 2, path: "main.c", line: 21, evidence }];
+  const original = [source, { ...route[0], sym: invoke, bindings }, route[1]];
+  const query = new URLSearchParams("binding=1.1.0,1.8,3.1,1.1,1.1&step=1&proof=1");
+  const { hops, selected } = chooseBindings(original, query);
+  assert.equal(query.get("binding"), "1.1");
+  assert.deepEqual([...selected], [[1, 1]]);
+  assert.equal(hops[0].line, 21);
+  assert.equal(hops[1].receiver, undefined);
+  assert.deepEqual(hops[1].evidence, evidence);
+  assert.equal(source.line, 18);
+  assert.equal(original[1].receiver, table);
+  const hash = "#/path/3/7/1";
+  const trace = describe(hops, hash + "?" + query);
+  assert.match(trace.detail, /main\.c:21/);
+  assert.equal(trace.key, hash + "?binding=1.1");
+  assert.notEqual(trace.key, describe(original, hash).key);
+  assert.match(report(hops), /one of 2 possible call sites/);
+  assert.doesNotMatch(report(hops), /main\.c:18|event\.c:27/);
+  assert.equal(chooseBindings(original, new URLSearchParams("binding=1.1.0")).hops[0].line, 18);
 });
 
 test("source search treats C operators literally and uses UTF-16 offsets", () => {

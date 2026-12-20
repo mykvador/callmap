@@ -142,6 +142,15 @@ export type Hop = {
   element?: number;
   access?: number;
   evidence?: Assignment[];
+  bindings?: {
+    at: number;
+    file: number;
+    line: number;
+    path: string;
+    receiver?: Sym;
+    evidence: Assignment[];
+  }[];
+  more_bindings?: boolean;
 };
 export const trace = (from: number, to: number, indirect: boolean): Promise<Hop[]> =>
   get("path?from=" + from + "&to=" + to + "&indirect=" + Number(indirect));

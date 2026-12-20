@@ -35,6 +35,13 @@ export function describe(path: Hop[], hash: string): Trace {
       .map((id) => path.find((hop) => hop.sym.id === Number(id))?.sym.name);
     notes.push("via " + stops.filter(Boolean).join(" → "));
   }
+  if (options.has("binding")) {
+    for (const entry of options.get("binding")!.split(",")) {
+      const [step, n] = entry.split(".").map(Number);
+      const choice = path[step]?.bindings?.[n - 1];
+      if (choice) notes.push(choice.path + ":" + choice.line);
+    }
+  }
   if (options.has("access")) notes.push(options.get("access")!);
   if (options.has("route")) notes.push("path " + (Number(options.get("route")) + 1));
   if (first.path) notes.push(first.path);
@@ -67,6 +74,12 @@ export function report(path: Hop[]) {
       else action = " calls " + symbol(next);
     }
     lines.push(i + 1 + ". " + symbol(hop) + action + " at " + place);
+    if (hop.bindings?.length) {
+      const total = hop.bindings.length + 1;
+      lines.push(
+        "   - Showing one of " + (hop.more_bindings ? "at least " : "") + total + " possible call sites.",
+      );
+    }
     for (const e of hop.evidence ?? []) {
       lines.push(
         "   - " +

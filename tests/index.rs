@@ -731,6 +731,11 @@ void sequence(void) {
     fn = &blue;
     fn();
 }
+void several(void) {
+    invoke(blue);
+    invoke(red);
+    invoke(blue);
+}
 "#,
     )
     .unwrap();
@@ -770,7 +775,14 @@ void sequence(void) {
     assert_eq!(paths.len(), 1);
     assert_eq!(paths[0][1]["sym"]["name"], "other");
     assert_eq!(paths[0][2]["evidence"][0]["line"], 6);
+    let paths = routes("several");
+    let alternatives = paths[0][1]["bindings"].as_array().unwrap();
+    assert_eq!(alternatives.len(), 1);
+    assert_eq!(alternatives[0]["at"], 0);
+    assert_eq!(alternatives[0]["line"], 35);
+    assert_eq!(alternatives[0]["evidence"][0]["line"], 35);
     let paths = routes("many");
+    assert!(paths[0][1].get("bindings").is_none());
     assert_eq!(paths[0][0]["line"], 10);
     assert_eq!(paths[0][1]["evidence"][0]["line"], 10);
     let by_ferry = query(&[

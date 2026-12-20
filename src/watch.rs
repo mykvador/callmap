@@ -52,8 +52,16 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
     std::thread::spawn(move || {
         let _watcher = watcher;
         clang::attach(&lib);
-        let refresh = |saved: Option<&std::path::Path>| -> Result<(), String> {
-            let Some(changes) = index(&args, false, saved)? else {
+        let mut preamble = None;
+        let mut refresh = |saved: Option<&std::path::Path>| -> Result<(), String> {
+            if saved.is_none() {
+                preamble = None;
+            }
+            let edit = saved.map(|file| crate::indexer::Edit {
+                file,
+                preamble: &mut preamble,
+            });
+            let Some(changes) = index(&args, false, edit)? else {
                 return Ok(());
             };
             let conn = db::open_ro(&db).map_err(|e| e.to_string())?;

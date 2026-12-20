@@ -101,7 +101,7 @@ fn main() -> ExitCode {
 fn index(
     args: &IndexArgs,
     json: bool,
-    saved: Option<&std::path::Path>,
+    edit: Option<indexer::Edit<'_>>,
 ) -> Result<Option<indexer::Changes>, String> {
     let root =
         compdb::canonical(&args.root).map_err(|e| format!("{}: {e}", args.root.display()))?;
@@ -119,7 +119,7 @@ fn index(
         jobs,
         verbose: args.verbose,
     };
-    let s = indexer::run(&opts, saved)?;
+    let s = indexer::run(&opts, edit)?;
     if json {
         let report = serde_json::json!({
             "units":s.units, "parsed":s.reindexed, "symbols":s.symbols,

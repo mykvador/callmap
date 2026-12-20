@@ -216,7 +216,13 @@ def unit_facts(root, sample):
             SELECT f.path,d.reached FROM unit_deps d JOIN files f ON f.id=d.file
             JOIN units u ON u.id=d.unit WHERE u.file=?
         """, (str(sample),)).fetchall()
-    return Counter(sites), Counter(includes)
+        assignments = conn.execute("""
+            SELECT f.path,a.start,a.line,s.usr,v.usr,c.usr,a.element
+            FROM assigns a JOIN units u ON u.id=a.unit JOIN files f ON f.id=a.file
+            JOIN symbols s ON s.id=a.slot JOIN symbols v ON v.id=a.value
+            LEFT JOIN symbols c ON c.id=a.container WHERE u.file=?
+        """, (str(sample),)).fetchall()
+    return Counter(sites), Counter(includes), Counter(assignments)
 
 
 def preflight(binary, root, scratch):
@@ -238,7 +244,7 @@ def preflight(binary, root, scratch):
     timings = live_edits(binary, root, sample, database)
     print("Sample watch", timings, flush=True)
     after = unit_facts(root, sample)
-    for label, old, new in zip(("sites", "includes"), before, after):
+    for label, old, new in zip(("sites", "includes", "assignments"), before, after):
         for sign, diff in (("removed", old - new), ("added", new - old)):
             print(label, sign, sum(diff.values()), "examples", list(diff)[:8], flush=True)
     assert before == after, "Watching changed the unit after restoring the source"

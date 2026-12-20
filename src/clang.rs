@@ -8,6 +8,9 @@ use std::sync::Arc;
 
 use clang_sys::*;
 
+mod preamble;
+pub use preamble::Preamble;
+
 pub type Library = Arc<SharedLibrary>;
 
 pub fn load() -> Result<Library, String> {
@@ -67,6 +70,16 @@ impl Index {
     }
 
     pub fn parse(&self, file: &Path, args: &[String]) -> Result<Tu, CXErrorCode> {
+        self.parse_with(file, args, None, 0)
+    }
+
+    fn parse_with(
+        &self,
+        file: &Path,
+        args: &[String],
+        content: Option<&[u8]>,
+        flags: CXTranslationUnit_Flags,
+    ) -> Result<Tu, CXErrorCode> {
         let file = CString::new(file.to_string_lossy().as_bytes())
             .map_err(|_| CXError_InvalidArguments)?;
         let args: Vec<CString> = args
@@ -75,7 +88,13 @@ impl Index {
             .collect::<Result<_, _>>()
             .map_err(|_| CXError_InvalidArguments)?;
         let argv: Vec<*const c_char> = args.iter().map(|a| a.as_ptr()).collect();
-        let flags = CXTranslationUnit_DetailedPreprocessingRecord
+        let mut unsaved = content.map(|bytes| CXUnsavedFile {
+            Filename: file.as_ptr(),
+            Contents: bytes.as_ptr().cast(),
+            Length: bytes.len() as _,
+        });
+        let flags = flags
+            | CXTranslationUnit_DetailedPreprocessingRecord
             | CXTranslationUnit_KeepGoing
             | CXTranslationUnit_IgnoreNonErrorsFromIncludedFiles;
         let mut tu = ptr::null_mut();
@@ -85,8 +104,8 @@ impl Index {
                 file.as_ptr(),
                 argv.as_ptr(),
                 argv.len() as i32,
-                ptr::null_mut(),
-                0,
+                unsaved.as_mut().map_or(ptr::null_mut(), ptr::from_mut),
+                u32::from(unsaved.is_some()),
                 flags,
                 &mut tu,
             )

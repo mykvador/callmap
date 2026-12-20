@@ -22,6 +22,11 @@ pub struct Options {
     pub verbose: bool,
 }
 
+pub struct Edit<'a> {
+    pub file: &'a Path,
+    pub preamble: &'a mut Option<clang::Preamble>,
+}
+
 pub enum Changes {
     All,
     Symbols(Vec<i64>),
@@ -121,7 +126,35 @@ fn previous_job(conn: &Connection, path: &Path) -> rusqlite::Result<Option<(Job,
     .optional()
 }
 
-pub fn run(opts: &Options, saved: Option<&Path>) -> Result<Summary, String> {
+fn parse_edit(
+    index: &clang::Index,
+    lib: &clang::Library,
+    job: &Job,
+    cache: &mut Option<clang::Preamble>,
+) -> Option<clang::Tu> {
+    let source = std::fs::read(&job.file).ok()?;
+    if let Some(tu) = cache
+        .as_ref()
+        .and_then(|pch| pch.parse(index, &job.file, &job.args, &source))
+    {
+        return Some(tu);
+    }
+    *cache = None;
+    let Some(prefix) = clang::Preamble::prefix(&source) else {
+        return index.parse(&job.file, &job.args).ok();
+    };
+    std::thread::scope(|scope| {
+        let build = scope.spawn(|| {
+            clang::attach(lib);
+            clang::Preamble::build(&job.file, &job.args, prefix)
+        });
+        let result = index.parse(&job.file, &job.args).ok();
+        *cache = build.join().ok().flatten();
+        result
+    })
+}
+
+pub fn run(opts: &Options, edit: Option<Edit<'_>>) -> Result<Summary, String> {
     let started = Instant::now();
     let lib = clang::load()?;
     let mut conn = db::open_rw(&opts.db).map_err(|e| format!("{}: {e}", opts.db.display()))?;
@@ -136,9 +169,16 @@ pub fn run(opts: &Options, saved: Option<&Path>) -> Result<Summary, String> {
         CREATE TEMP TABLE changed(id INTEGER PRIMARY KEY);",
     )
     .map_err(sql)?;
-    let hint = match saved {
-        Some(file) => previous_job(&conn, file).map_err(sql)?,
-        None => None,
+    let hint = if let Some(edit) = edit {
+        match previous_job(&conn, edit.file).map_err(sql)? {
+            Some((job, stamp)) => Some((edit, job, stamp)),
+            None => {
+                *edit.preamble = None;
+                None
+            }
+        }
+    } else {
+        None
     };
     let mut parsed_early = None;
     let Plan {
@@ -146,12 +186,13 @@ pub fn run(opts: &Options, saved: Option<&Path>) -> Result<Summary, String> {
         units,
         changed,
         ..
-    } = if let Some((job, stamp)) = hint {
+    } = if let Some((edit, job, stamp)) = hint {
         std::thread::scope(|scope| -> Result<Plan, String> {
             let connection = &mut conn;
+            let saved = Some(edit.file);
             let pending = scope.spawn(move || schedule(connection, opts, saved));
             let index = clang::Index::new();
-            let parsed = index.parse(&job.file, &job.args);
+            let parsed = parse_edit(&index, &lib, &job, edit.preamble);
             let plan = pending
                 .join()
                 .map_err(|_| "index planning thread failed")??;
@@ -159,7 +200,9 @@ pub fn run(opts: &Options, saved: Option<&Path>) -> Result<Summary, String> {
                 && plan.jobs.as_slice() == std::slice::from_ref(&job)
                 && stamp == db::stat(&job.file.to_string_lossy())
             {
-                parsed_early = parsed.ok().map(|tu| (tu, index));
+                parsed_early = parsed.map(|tu| (tu, index));
+            } else {
+                *edit.preamble = None;
             }
             Ok(plan)
         })?
@@ -803,6 +846,10 @@ mod tests {
              FROM edges e JOIN symbols s ON s.id=e.src JOIN symbols t ON t.id=e.dst
              UNION ALL
              SELECT json_array('dep',f.path,d.reached) FROM files f JOIN unit_deps d ON d.file=f.id
+             UNION ALL
+             SELECT json_array('assign',f.path,a.start,a.line,s.usr,v.usr)
+             FROM assigns a JOIN files f ON f.id=a.file JOIN symbols s ON s.id=a.slot
+             JOIN symbols v ON v.id=a.value
              ORDER BY 1",
         ).unwrap().query_map([], |r|r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
     }
@@ -827,8 +874,28 @@ mod tests {
             }]);
             fs::write(&commands, db.to_string()).unwrap();
         };
+        fs::write(root.join("names.h"), "#define CAT0(a, b) a##b\n#define CAT(a, b) CAT0(a,b)\n#define UNIQUE(x) int CAT(x,__COUNTER__)\n").unwrap();
+        fs::write(root.join("first.h"), "UNIQUE(first);\n").unwrap();
+        fs::write(root.join("second.h"), "UNIQUE(second);\n").unwrap();
+        fs::write(root.join("late.h"), "UNIQUE(late);\n").unwrap();
         let edit = |suffix: &str| {
-            fs::write(&src, format!("#include \"types.h\"\n#if FLAG\n#define APPLY(v) (v)--\n#endif\nvoid update{suffix}(struct entry *p) {{ APPLY(p->state); }}\n")).unwrap()
+            fs::write(
+                &src,
+                format!(
+                    r#"#include "types.h"
+#include "names.h"
+#include "first.h"
+#include "second.h"
+#if FLAG
+#define APPLY(v) (v)--
+#endif
+UNIQUE(body);
+void update{suffix}(struct entry *p) {{ APPLY(p->state); }}
+#include "late.h"
+"#
+                ),
+            )
+            .unwrap()
         };
         config(0);
         fs::write(&header, "#define APPLY(v) (v)++\n").unwrap();
@@ -840,15 +907,33 @@ mod tests {
             jobs: 1,
             verbose: false,
         };
-        for step in 0..5 {
+        let mut preamble: Option<clang::Preamble> = None;
+        for step in 0..8 {
+            let previous = preamble.as_ref().map(|p| p.path().to_owned());
             match step {
                 0 => edit(""),
                 1 => edit("_next"),
-                2 => fs::write(&header, "#define APPLY(v) (v) = 0\n").unwrap(),
-                3 => config(1),
-                _ => edit("_last_version"),
+                2 => edit("_cached"),
+                3 => fs::write(&header, "#define APPLY(v) (v) = 0\n").unwrap(),
+                4 => config(1),
+                5 => edit("_next_flag"),
+                6 => edit("_cached_with_new_flag"),
+                _ => fs::write(root.join("late.h"), "UNIQUE(late_changed);\n").unwrap(),
             }
-            let live = run(&opts, Some(&src)).unwrap();
+            let live = run(
+                &opts,
+                Some(Edit {
+                    file: &src,
+                    preamble: &mut preamble,
+                }),
+            )
+            .unwrap();
+            if matches!(step, 1 | 2 | 5 | 6) {
+                assert!(preamble.is_some(), "uncached step {step}");
+            }
+            if matches!(step, 2 | 6) {
+                assert_eq!(preamble.as_ref().unwrap().path(), previous.unwrap());
+            }
             assert_eq!(live.with_errors, 0);
             assert_eq!(live.reindexed, 1);
             let prev = std::mem::replace(&mut opts.db, root.join(format!("fresh{step}.db")));

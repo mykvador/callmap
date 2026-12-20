@@ -193,7 +193,7 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
         table: None,
     };
 
-    let deps = tu
+    let mut deps = tu
         .includes()
         .into_iter()
         .map(|f| x.path_of(f))
@@ -205,6 +205,12 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
         role: role::READ,
     };
     for c in tu.cursor().children() {
+        if c.kind() == CXCursor_InclusionDirective {
+            let file = c.included_file();
+            if !file.is_null() {
+                deps.push(x.path_of(file));
+            }
+        }
         let Some(loc) = c.location() else { continue };
         if !x.mine(loc.file) {
             continue;
@@ -216,6 +222,8 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
             _ => x.walk(c, top),
         }
     }
+    deps.sort_unstable();
+    deps.dedup();
     x.attach_expansions();
     x.bind_receivers();
 

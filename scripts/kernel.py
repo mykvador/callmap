@@ -4,6 +4,7 @@ import sqlite3
 import statistics
 import subprocess
 import time
+import urllib.request
 from pathlib import Path
 
 
@@ -14,6 +15,65 @@ def run(binary, root, *args):
     data = json.loads(result)
     data["wall_seconds"] = round(elapsed, 4)
     return data
+
+
+def live_edits(binary, root, sample):
+    started = time.monotonic()
+    original = sample.read_bytes()
+    command = [binary, "open", root, "--watch", "--port", "0", "--no-browser"]
+    process = subprocess.Popen(command, stderr=subprocess.PIPE, text=True, encoding="utf8")
+    try:
+        for line in process.stderr:
+            if line.startswith("serving on "):
+                url = line.split()[2].rstrip(",") + "api/"
+                break
+            print(line, end="")
+        else:
+            raise RuntimeError("watch server did not start")
+
+        def get(path):
+            with urllib.request.urlopen(url + path, timeout=90) as response:
+                return json.load(response)
+
+        revision = get("revision")
+        startup = time.monotonic() - started
+        started = time.monotonic()
+        overview = get("overview")
+        overview_seconds = time.monotonic() - started
+        assert not overview["broken"]
+        edits = []
+        for i in range(4):
+            name = f"callmap_live_{i}"
+            code = f"\nstatic void {name}(void) {{}}\nstatic void callmap_from(void) {{ {name}(); }}\n"
+            start = time.monotonic()
+            sample.write_bytes(original + code.encode() if i < 3 else original)
+            while get("revision") == revision:
+                if time.monotonic() - start > 30:
+                    raise TimeoutError("index revision did not change")
+                time.sleep(0.01)
+            revision = get("revision")
+            hits = [row for row in get("search?q=callmap_live_") if row["name"].startswith("callmap_live_")]
+            elapsed = round(time.monotonic() - start, 4)
+            if i == 3:
+                assert not hits
+                break
+            assert [hit["name"] for hit in hits] == [name], hits
+            entry = get("search?q=callmap_from")[0]
+            path = get(f"paths?from={entry['id']}&to={hits[0]['id']}")
+            assert len(path["routes"][0]) == 2
+            edits.append(elapsed)
+            print("Live refresh", elapsed, "s", flush=True)
+        return {
+            "startup_seconds": round(startup, 4),
+            "overview_seconds": round(overview_seconds, 4),
+            "edit_to_search_seconds": edits,
+            "median_edit_to_search_seconds": statistics.median(edits),
+        }
+    finally:
+        process.terminate()
+        process.wait()
+        if sample.read_bytes() != original:
+            sample.write_bytes(original)
 
 
 def benchmark(binary, root):
@@ -81,6 +141,10 @@ def benchmark(binary, root):
     access = run(binary, root, "path", start, "file.f_pos@include/linux/fs.h", "--access", "write")["routes"][0]
     assert len(access) == 2 and access[0]["access"] & 16
     assert access[0]["line"] == writer["site"]["line"]
+    with sqlite3.connect(root / ".callmap/index.db") as conn:
+        for table in ("symbols", "edges"):
+            count, = conn.execute(f"SELECT count(*) FROM {table}").fetchone()
+            assert count == restored[table], (table, count, restored[table])
     print("Field write", access[0]["sym"]["name"], access[0]["path"], access[0]["line"])
     print("Route", [hop["sym"]["name"] for hop in route["routes"][0]])
     print("Median edit including process startup", statistics.median(edits), "s")
@@ -110,5 +174,8 @@ if __name__ == "__main__":
     parser.add_argument("root", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    summary = benchmark(args.binary.resolve(), args.root.resolve())
+    binary, root = args.binary.resolve(), args.root.resolve()
+    summary = benchmark(binary, root)
+    args.output.write_text(json.dumps(summary, indent=2) + "\n")
+    summary["watch"] = live_edits(binary, root, root / "kernel/fork.c")
     args.output.write_text(json.dumps(summary, indent=2) + "\n")

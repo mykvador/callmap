@@ -70,6 +70,7 @@ jobs:
       - name: Check coverage, edit time and call paths
         run: python3 scripts/kernel.py target/release/callmap "$RUNNER_TEMP/linux-6.12" kernel-report.json
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: linux-6.12-${{ env.KERNEL_CONFIG }}-report
           path: |

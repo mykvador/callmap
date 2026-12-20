@@ -52,6 +52,7 @@ pub struct Timings {
     commit: f64,
 }
 
+#[derive(PartialEq, Eq)]
 struct Job {
     id: i64,
     file: PathBuf,
@@ -63,10 +64,67 @@ enum Done {
     Failed(i64, PathBuf, String),
 }
 
-pub fn run(opts: &Options, mut session: Option<&mut clang::Session>) -> Result<Summary, String> {
+struct Plan {
+    jobs: Vec<Job>,
+    units: usize,
+    changed: bool,
+    only_saved: bool,
+}
+
+fn schedule(conn: &Connection, opts: &Options, saved: Option<&Path>) -> Result<Plan, String> {
+    let sql = |e: rusqlite::Error| e.to_string();
+    let prepared = input(conn, opts)?;
+    let units = match &prepared {
+        Some(entries) => entries.len(),
+        None => conn
+            .query_row("SELECT count(*) FROM units", [], |r| r.get::<_, i64>(0))
+            .map_err(sql)? as usize,
+    };
+    if units == 0 {
+        return Err("nothing to index: no .c files".into());
+    }
+    let mut only_saved = saved.is_some();
+    let (jobs, changed) = plan(conn, prepared.as_deref(), units, |path| {
+        only_saved &= saved == Some(Path::new(path));
+    })
+    .map_err(sql)?;
+    Ok(Plan {
+        jobs,
+        units,
+        changed,
+        only_saved,
+    })
+}
+
+fn previous_job(conn: &Connection, path: &Path) -> rusqlite::Result<Option<(Job, (i64, i64))>> {
+    let name = path.to_string_lossy();
+    let stamp = db::stat(&name);
+    if stamp.0 < 0 {
+        return Ok(None);
+    }
+    conn.query_row(
+        "SELECT u.id,u.args FROM units u JOIN files f ON f.path=u.file
+         WHERE u.file=?1 AND (f.mtime!=?2 OR f.size!=?3)",
+        params![name, stamp.0, stamp.1],
+        |row| {
+            let args: String = row.get(1)?;
+            Ok((
+                Job {
+                    id: row.get(0)?,
+                    file: path.to_path_buf(),
+                    args: args.split('\u{1f}').map(str::to_owned).collect(),
+                },
+                stamp,
+            ))
+        },
+    )
+    .optional()
+}
+
+pub fn run(opts: &Options, saved: Option<&Path>) -> Result<Summary, String> {
     let started = Instant::now();
     let lib = clang::load()?;
-    let conn = db::open_rw(&opts.db).map_err(|e| format!("{}: {e}", opts.db.display()))?;
+    let mut conn = db::open_rw(&opts.db).map_err(|e| format!("{}: {e}", opts.db.display()))?;
     let sql = |e: rusqlite::Error| e.to_string();
 
     conn.execute_batch(
@@ -78,19 +136,36 @@ pub fn run(opts: &Options, mut session: Option<&mut clang::Session>) -> Result<S
         CREATE TEMP TABLE changed(id INTEGER PRIMARY KEY);",
     )
     .map_err(sql)?;
-    let prepared = input(&conn, opts)?;
-    let units = match &prepared {
-        Some(entries) => entries.len(),
-        None => conn
-            .query_row("SELECT count(*) FROM units", [], |r| r.get::<_, i64>(0))
-            .map_err(sql)? as usize,
+    let hint = match saved {
+        Some(file) => previous_job(&conn, file).map_err(sql)?,
+        None => None,
     };
-    if units == 0 {
-        return Err("nothing to index: no .c files".into());
-    }
-    let (mut jobs, changed) =
-        plan(&conn, prepared.as_deref(), units, session.as_deref_mut()).map_err(sql)?;
-    drop(prepared);
+    let mut parsed_early = None;
+    let Plan {
+        mut jobs,
+        units,
+        changed,
+        ..
+    } = if let Some((job, stamp)) = hint {
+        std::thread::scope(|scope| -> Result<Plan, String> {
+            let connection = &mut conn;
+            let pending = scope.spawn(move || schedule(connection, opts, saved));
+            let index = clang::Index::new();
+            let parsed = index.parse(&job.file, &job.args);
+            let plan = pending
+                .join()
+                .map_err(|_| "index planning thread failed")??;
+            if plan.only_saved
+                && plan.jobs.as_slice() == std::slice::from_ref(&job)
+                && stamp == db::stat(&job.file.to_string_lossy())
+            {
+                parsed_early = parsed.ok().map(|tu| (tu, index));
+            }
+            Ok(plan)
+        })?
+    } else {
+        schedule(&conn, opts, None)?
+    };
     let mut timings = Timings {
         plan: started.elapsed().as_secs_f64(),
         ..Timings::default()
@@ -145,7 +220,7 @@ pub fn run(opts: &Options, mut session: Option<&mut clang::Session>) -> Result<S
                 claims,
                 opts,
                 &mut progress,
-                session.as_deref_mut(),
+                parsed_early.take(),
             )
             .map_err(sql)?;
             timings.parse += now.elapsed().as_secs_f64();
@@ -253,15 +328,13 @@ fn parse(
     claims: Claims,
     opts: &Options,
     progress: &mut Progress,
-    session: Option<&mut clang::Session>,
+    parsed: Option<(clang::Tu, clang::Index)>,
 ) -> rusqlite::Result<Round> {
-    if let (Some(session), [job]) = (session, jobs) {
-        if let Ok(tu) = session.parse(&job.file, &job.args) {
-            let facts = extract::extract(tu, job.id as u32, &opts.root, &claims);
-            db::Writer::new(conn)?.write(job.id, &facts, &claims)?;
-            progress.tick(Some(&job.file), &opts.root);
-            return Ok(Round { failed: Vec::new() });
-        }
+    if let (Some(ready), [job]) = (parsed, jobs) {
+        let facts = extract::extract(&ready.0, job.id as u32, &opts.root, &claims);
+        db::Writer::new(conn)?.write(job.id, &facts, &claims)?;
+        progress.tick(Some(&job.file), &opts.root);
+        return Ok(Round { failed: Vec::new() });
     }
     let next = AtomicUsize::new(0);
     let workers = opts.jobs.clamp(1, jobs.len());
@@ -365,7 +438,7 @@ fn plan(
     conn: &Connection,
     entries: Option<&[Unit]>,
     total: usize,
-    mut session: Option<&mut clang::Session>,
+    mut changed: impl FnMut(&str),
 ) -> rusqlite::Result<(Vec<Job>, bool)> {
     let mut changed_files = HashSet::new();
     {
@@ -377,9 +450,7 @@ fn plan(
             let path: String = r.get(1)?;
             let (mtime, size) = db::stat(&path);
             if (mtime, size) != (r.get(2)?, r.get(3)?) {
-                if let Some(cache) = session.as_deref_mut() {
-                    cache.invalidate(Path::new(&path));
-                }
+                changed(&path);
                 changed_files.insert(id);
                 up.execute(params![id, mtime, size])?;
             }
@@ -738,7 +809,7 @@ mod tests {
 
     #[test]
     fn watched_edits_match_fresh_indexes_after_header_and_flag_changes() {
-        let path = std::env::temp_dir().join(format!("callmap-preamble-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("callmap-saved-{}", std::process::id()));
         fs::create_dir_all(&path).unwrap();
         let root = compdb::canonical(&path).unwrap();
         let src = root.join("main.c");
@@ -761,7 +832,6 @@ mod tests {
         };
         config(0);
         fs::write(&header, "#define APPLY(v) (v)++\n").unwrap();
-        let mut cache = clang::Session::new(&clang::load().unwrap()).unwrap();
         let mut opts = Options {
             db: root.join("watched.db"),
             root: root.clone(),
@@ -778,7 +848,7 @@ mod tests {
                 3 => config(1),
                 _ => edit("_last_version"),
             }
-            let live = run(&opts, Some(&mut cache)).unwrap();
+            let live = run(&opts, Some(&src)).unwrap();
             assert_eq!(live.with_errors, 0);
             assert_eq!(live.reindexed, 1);
             let prev = std::mem::replace(&mut opts.db, root.join(format!("fresh{step}.db")));
@@ -787,7 +857,6 @@ mod tests {
             assert_eq!(snapshot(&prev), snapshot(&opts.db), "step {step}");
             opts.db = prev;
         }
-        drop(cache);
         let _ = fs::remove_dir_all(root);
     }
 }

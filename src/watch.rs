@@ -19,7 +19,12 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
                         .iter()
                         .any(|p| !p.starts_with(&index_dir) && !p.starts_with(&git)) =>
             {
-                let _ = send.try_send(());
+                let file = e
+                    .paths
+                    .into_iter()
+                    .rev()
+                    .find(|p| p.extension().is_some_and(|ext| ext == "c"));
+                let _ = send.try_send(file);
             }
             Err(e) => eprintln!("watch: {e}"),
             _ => {}
@@ -43,9 +48,8 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
     std::thread::spawn(move || {
         let _watcher = watcher;
         clang::attach(&lib);
-        let mut session = clang::Session::new(&lib);
-        let mut refresh = || -> Result<(), String> {
-            let Some(changes) = index(&args, false, session.as_mut())? else {
+        let refresh = |saved: Option<&std::path::Path>| -> Result<(), String> {
+            let Some(changes) = index(&args, false, saved)? else {
                 return Ok(());
             };
             let conn = db::open_ro(&db).map_err(|e| e.to_string())?;
@@ -64,12 +68,15 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
             revision.fetch_add(1, Ordering::Release);
             Ok(())
         };
-        while recv.recv().is_ok() {
+        while let Ok(mut saved) = recv.recv() {
             let first = Instant::now();
-            while first.elapsed() < Duration::from_millis(250)
-                && recv.recv_timeout(Duration::from_millis(40)).is_ok()
-            {}
-            if let Err(e) = refresh() {
+            while first.elapsed() < Duration::from_millis(250) {
+                let Ok(next) = recv.recv_timeout(Duration::from_millis(20)) else {
+                    break;
+                };
+                saved = next.or(saved);
+            }
+            if let Err(e) = refresh(saved.as_deref()) {
                 eprintln!("watch: {e}");
             }
         }

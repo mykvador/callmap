@@ -4,6 +4,7 @@ import json
 import sqlite3
 import statistics
 import subprocess
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -210,14 +211,14 @@ def unit_facts(root, sample):
     return Counter(sites), Counter(includes)
 
 
-def preflight(binary, root):
+def preflight(binary, root, scratch):
     if (root / ".callmap").exists():
         raise ValueError("Use a disposable kernel build without an existing index")
     files = {"kernel/fork.c", "fs/ext4/file.c", "mm/memory.c", "fs/read_write.c", "init/main.c"}
     sources = {root / name for name in files}
     entries = json.loads((root / "compile_commands.json").read_text())
     subset = [e for e in entries if (Path(e["directory"]) / e["file"]).resolve() in sources]
-    database = root.parent / "callmap-probe.json"
+    database = scratch / "compile_commands.json"
     database.write_text(json.dumps(subset))
     sample = root / "kernel/fork.c"
     first = run(binary, root, "index", "-p", database)
@@ -234,7 +235,7 @@ def preflight(binary, root):
             print(label, sign, sum(diff.values()), "examples", list(diff)[:8], flush=True)
     assert before == after, "Watching changed the unit after restoring the source"
     assert timings["same_ids"]
-    (root / ".callmap").rename(root.parent / "callmap-probe-index")
+    (root / ".callmap").rename(scratch / "probe-index")
 
 
 if __name__ == "__main__":
@@ -244,7 +245,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     binary, root = args.binary.resolve(), args.root.resolve()
-    preflight(binary, root)
+    with tempfile.TemporaryDirectory(dir=root.parent) as scratch:
+        preflight(binary, root, Path(scratch))
     summary = benchmark(binary, root)
     args.output.write_text(json.dumps(summary, indent=2) + "\n")
     summary["watch"] = live_edits(binary, root, root / "kernel/fork.c")

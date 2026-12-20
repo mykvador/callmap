@@ -70,7 +70,6 @@ version = "0.1.0"
 dependencies = [
  "clang-sys",
  "clap",
- "libloading",
  "notify",
  "rusqlite",
  "serde",

@@ -1,202 +1,287 @@
 # callmap
 
-callmap indexes a C project with libclang and shows it in your browser as a
-map you can click through. Pick a function and you see who calls it, what it
-calls and which structs it touches. Click any of those and it becomes the
-center. The way you came stays at the top of the page, and the source sits
-next to the map with every name in it clickable.
+Follow a call through an unfamiliar C project, all the way to a callback
+or the line that changes a struct field. Callmap keeps the route next to
+the source as you explore. It runs locally and stores its index in SQLite.
 
-It is meant for the first week with a codebase you did not write: a kernel, a
-database, a firmware tree someone handed over.
+![Tracing sys_write to do_hd_request and checking the driver's callback registration in Linux 0.11](docs/linux-call-path.gif)
 
-![Following sys_write through the block layer to the disk driver in Linux 0.11](docs/linux-call-path.gif)
+The recording uses [Linux 0.11](https://cdn.kernel.org/pub/linux/kernel/Historic/old-versions/linux-0.11.tar.gz).
+The last step is a possible call through `blk_dev_struct.request_fn`.
+Open **Why?** to jump to the assignment in `kernel/blk_drv/hd.c`.
+Modern Clang reports errors in this historical tree, including old
+inline assembly. The diagnostics badge stays visible in the recording.
 
-## Follow a call
+## Try it
 
-Press **P** or choose **Find path**. Pick the start and end functions by
-name and file. Select a step in the shortest chain to see the call site
-beside the map. **Map ↗** opens that function’s neighbours. Browser Back
-returns to the route. Links with symbol IDs work within the same index.
+Open `callmap-demo.html` in a browser to explore the small
+[devices example](tests/fixtures/devices) offline. Press **Play path** above
+the source or step forward with **J**. At `dispatch` the viewer opens
+**Why?** and visits the two assignments linking `handler` to `on_event`.
+Try **K** to go back. Then search for `device.refs` and open **Impact**
+to find its writers.
 
-Only direct calls count by default. Enable **Include possible pointer calls**
-to include callbacks. In the [Linux 0.11 example](https://cdn.kernel.org/pub/linux/kernel/Historic/old-versions/linux-0.11.tar.gz),
-the last step from `add_request` to `do_hd_request` goes through
-`blk_dev_struct.request_fn`. The dashed line marks a possible target.
-This shows relationships in the source. It cannot tell which branch a
-running kernel took. Some vintage declarations and inline assembly in
-this tree produce diagnostics on modern Clang.
-
-Press **/** and enter `task_struct.state` to find a field. Its map
-separates reads, writes, read-modify-write operations and address taking.
-Click a count to see individual source lines. The menu includes the file
-browser, trail controls, light and dark themes, and a motion switch.
-
-## Trying it on Redis
+For your own code, unpack the entire archive for Windows x64, Linux x64 or
+macOS arm64. On Windows, double-click `callmap\bin\callmap.exe` and choose
+a folder. In a terminal, put the extracted `bin` directory on your path and run
 
 ```sh
-git clone https://github.com/redis/redis && cd redis
-bear -- make -j8          # writes compile_commands.json
-callmap open
+callmap open /path/to/project --watch
 ```
 
-The first run indexes 323 files, the server plus its bundled libraries and
-test modules, in about nine seconds and opens `http://127.0.0.1:7461/`.
-Type `/`, then `call`, and you land on the function every command goes
-through. Its callers are `processCommand`, `execCommand`, `RM_Call` and
-`scriptCall`. Among the things it calls is `c->cmd->proc`, a pointer, and
-callmap lists what can end up behind it: 325 command handlers, found by
-following where `proc` is assigned. 324 of them come from the command table
-that `commands.def` expands into, the last one from `module.c`.
+The browser opens on loopback, normally `http://127.0.0.1:7461/`.
+The portable packages include libclang and its builtin headers. Your project
+still needs its dependencies and any generated headers. Keep the server
+local when working with private code. It has no user authentication.
 
-Clicking the count next to any edge shows the exact lines where it happens.
+## Trace a call or a write
 
-## What it understands
+Press **P** and select a function in **From**. In **To**, select another
+function, a field such as `task_struct.state` or a global. For a field,
+choose **Writes** to see a path ending at the assignment. Select any step
+to read its source. **Add stop** requires a function on the route. Add up
+to eight stops in order, or use **Skip** to find paths around a function.
+**Map** opens its neighbours and **Resume path** returns to the selected
+step. On a phone, use **Edit** to change the endpoints and stops.
 
-- Direct calls, and calls through function pointers. Pointers are tracked
-  through struct fields, globals, parameters and locals, so `ops->read(...)`
-  shows the functions that were ever stored in `read`, with the place each
-  was stored.
-- Structs, unions, enums and typedefs: who uses them, which fields each
-  function reads or writes, and what a typedef stands for.
-- Macros: where each one is expanded and what its body names, so a wrapper
-  like `kmalloc` leads on to `kmalloc_noprof` instead of stopping.
-- Includes, in both directions.
+The shortest route comes first. Up to five alternatives are available.
+Only direct calls are included by default. Enable **Include possible
+pointer calls** for callbacks. Dashed steps show the assignments that
+made a target plausible. If several calls pass a matching argument, open
+**Why?** and choose a **Call site**. The selected line and its assignments
+stay with the bookmark and Markdown report. Callmap shows up to 16 other
+sites. A static path does not establish that the program executed it.
 
-## Install
-
-Portable builds bundle libclang and builtin headers. Extract the whole
-archive, then run `callmap/bin/callmap open /path/to/project --watch`.
-On Windows, double-click the executable to choose a folder. The project’s
-own dependencies, system headers and generated files still need to be
-available. The **Portable builds** workflow targets Windows x64, Linux
-x64 and macOS arm64. It also builds `callmap-demo.html`, an interactive
-example that runs offline. A version tag builds a draft for review.
-
-To build from source you need Rust 1.85+, Node.js 24 and libclang 17+.
-Node is only used while building the frontend.
-
-```sh
-sudo apt install libclang-18-dev       # Debian, Ubuntu
-winget install LLVM.LLVM               # Windows
-cargo install --git https://github.com/mykvador/callmap --branch codex/callmap-navigation
-```
-
-If libclang lives somewhere unusual, point `LIBCLANG_PATH` at the directory
-that holds it: `libclang.so` on Linux, `libclang.dll` on Windows, usually
-`C:\Program Files\LLVM\bin`. CI builds and tests on Linux and Windows;
-macOS with Homebrew's `llvm` should work the same way but has not been
-tried yet.
-
-## Compile commands
-
-callmap reads `compile_commands.json` from the project root or from `build/`,
-or from wherever `--compdb` points. The usual ways to get one:
-
-| Build system | Command |
+| Action | How |
 | --- | --- |
-| CMake | `cmake -B build -DCMAKE_EXPORT_COMPILE_COMMANDS=ON` |
-| Meson | written to the build directory by default |
-| Make | `bear -- make` |
-| Linux kernel | `make compile_commands.json` after a build |
+| Find a symbol | Press **/** and enter a name, `device.refs` or `device->refs` |
+| Open quick actions | **Ctrl K** or **Cmd K** |
+| Follow the source | **J** for next, **K** for previous, **Esc** to pause playback |
+| Save the current map or route | **B**, then open **Saved** to revisit it |
+| Expand a branch | Click **+** on either side of a node |
+| Move or resize the map | Drag the canvas or a node, scroll to zoom, press **F** to fit |
+| Find text or go to a line | **Ctrl F** or **Ctrl G** with a source file open |
+| Inspect individual calls | Open **Details** and select a count |
+| Export | Download the map as SVG, PNG or DOT, or the route as Markdown |
 
-For a configured Linux tree, use the commands from the complete build.
-Run these in the kernel root on a Linux host with the kernel build
-dependencies installed. Choose your config first, for instance with
-`make defconfig` in a fresh checkout.
+The menu includes the project overview, file browser, theme and motion
+settings. Browser bookmarks are tied to the current index and browser origin.
+
+## Give Clang the right flags
+
+Callmap reads `compile_commands.json` from the project root or `build/`.
+Pass `-p FILE` for another location. Without a database it tries to find
+C files and guess include paths. Check **Compiler diagnostics** or run
+`callmap doctor` before relying on the result.
 
 ```sh
-make -j"$(nproc)"
-make compile_commands.json
-callmap open . -p compile_commands.json -j 4 --watch
+callmap compdb .
 ```
 
-This covers the C files built by that configuration. Other architectures
-and disabled drivers need their own builds. Lower the parser count if
-memory is tight. On very large trees the OS may also limit file watches.
+This prints the detected build commands without running them. Use `--run`
+only in a project you trust. Build scripts can execute arbitrary commands.
 
-Without a compilation database, callmap tries every `.c` file under the
-root. Above 128 header directories the guess is limited to the project
-root and include/. Smaller trees use all header directories. That is how xv6 indexes
-with no setup at all, but anything with generated headers or `-D` flags needs
-the real commands.
+| Project | Command |
+| --- | --- |
+| CMake | `callmap compdb . --run -- -G Ninja` |
+| CMake with a separate build tree | `callmap compdb . --build-dir out --run` |
+| Make with [Bear](https://github.com/rizsotto/Bear) | `callmap compdb . --system make --run -- -j4` |
+| Linux kernel with [LLVM](https://docs.kernel.org/kbuild/llvm.html) | `callmap compdb . --system kernel --run -- LLVM=1 -j4` |
 
-## Commands
+[CMake exports compilation commands](https://cmake.org/cmake/help/latest/variable/CMAKE_EXPORT_COMPILE_COMMANDS.html)
+with Ninja and Makefile generators. Bear captures a rebuild with `make -B`.
+For Linux, Callmap runs `make defconfig` only if the config is missing, builds
+the selected configuration, then requests `compile_commands.json`. Use the
+same `ARCH`, `O=` and compiler settings as your existing build.
 
+### Keep two executables separate
+
+When a CMake project builds several programs, choose one by its target
+name. For example, in a project with a `cli` executable, run
+
+```sh
+callmap compdb . --run --target cli -- -G Ninja
+callmap open . --target cli --watch
 ```
-callmap open [ROOT]     refresh the index, then serve the map and open a browser
-callmap index [ROOT]    refresh the index only
+
+The first command requests the [CMake File API](https://cmake.org/cmake/help/latest/manual/cmake-file-api.7.html)
+codemodel. Pass `--target` to `open` or `index` to select that target and
+its build dependencies, including the matching flags for a source used
+by multiple targets. Use a single-configuration Ninja or Makefiles build.
+The index can include library objects the linker drops. Run `callmap index .`
+to restore the full scope. The compilation database stays intact.
+
+## Use the CLI
+
+```sh
+callmap index tests/fixtures/devices
+callmap doctor tests/fixtures/devices
+callmap search device.refs tests/fixtures/devices
+callmap inspect dispatch tests/fixtures/devices
+callmap path main on_event --indirect --via dispatch tests/fixtures/devices
+callmap path main device.refs --access write tests/fixtures/devices
+callmap impact device.refs --access update --depth 3 tests/fixtures/devices
 ```
 
-Both take `-p FILE` for the compile commands, `-j N` for the number of
-parsers and `-v` to list files as they are parsed. `open` also takes
-`--port` (7461 by default), `--host`, `--no-browser` and `--watch`.
-Watch mode groups saves, rebuilds affected edges in one transaction, and
-refreshes the page after committing. The server binds to loopback by
-default. Keep it local when reading private source.
+The query commands read an existing index. Add `--json` for machine-readable
+output. For ambiguous names, use `main@src/tool.c` or an ID from search,
+such as `'#42'`. IDs are local to an index. For example, in a Linux 6.12
+tree with an index you can run
 
-The index is a SQLite file at `ROOT/.callmap/index.db`. Running either
-command again parses only the files that changed and the files that include
-them, and ends up with the same index a run from scratch would build.
+```sh
+callmap path vfs_write@fs/read_write.c new_sync_write@fs/read_write.c
+callmap impact file.f_pos@include/linux/fs.h --access write --depth 1
+```
 
-## Numbers
+- `path` accepts `--limit 1` through `--limit 5`. Repeat `--via NAME` to specify
+  required stops in order or `--avoid NAME` to exclude functions.
+- `impact` walks back through callers up to `--depth 12`. Use `--filter TEXT`
+  to narrow results by name or file.
+- Both accept `--indirect` and filter data accesses with `--access`.
+  `read` and `write` include updates such as `dev->refs++`. `update` selects
+  those operations, `address` selects address taking, and `read-only` excludes
+  functions that also write or take the address. The default is `any`.
+- `index` and `open` accept `-j N` for parallel parsers and `-v` for file names.
+  `open` also accepts `--port`, `--no-browser`, `--host` and `--watch`.
 
-Historical baseline before incremental edge updates, measured on a
-4-core Xeon at 2.3 GHz with libclang 18.
+## Indexing and limits
 
-| Project | Files | From scratch | One file edited | Nothing changed | Symbols | Index |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| xv6-riscv | 47 | 0.2 s | 0.1 s | 0.1 s | 2,421 | 2.6 MB |
-| Redis, with `deps/` | 323 | 8.6 s | 1.5 s | 0.3 s | 89,847 | 79 MB |
-| Linux 7.4-rc7: `kernel/`, `mm/`, part of `fs/` | 354 | 54 s | 7.5 s | 1.3 s | 334,105 | 364 MB |
+The Rust indexer reads C translation units with libclang. The local server
+serves the compiled TypeScript interface and reads `.callmap/index.db`.
+On save, the watcher groups file events and refreshes affected units. It
+retains unchanged references, updates affected edges in a transaction and
+refreshes the map in place. Changes to common headers can affect many units.
 
-On that Linux index, opening `schedule` or `list_add` takes about 2 ms,
-`mutex_lock` 5 ms, and `struct task_struct`, used by 3,398 other symbols,
-34 ms. Lists that long are cut at 400 entries on the map, with a count of
-the rest.
+- Coverage follows the active build. Disabled branches and drivers are
+  absent. Callmap uses the first usable command for each `.c` file. Guarded
+  headers share one indexed interpretation. Unguarded headers can contribute
+  separate expansions per unit.
+- File-local definitions are scoped by source path. If different programs
+  define the same external name, a reference in a third file can stay on
+  the declaration until there is a unique definition.
+- Callmap tracks function pointers through fields, globals, parameters and
+  locals. It narrows constant tables by receiver and index, follows
+  callback and table arguments through forwarding functions and recognises
+  simple reassignments immediately before a call. Unknown
+  receivers, mutable aliases and runtime state can still produce extra or
+  missing targets. Macro body mentions use name matching.
+- The map shows up to 400 items per group and 40 pointer targets per
+  entry. Impact results are paginated. Large trees may need a lower parser
+  count or a higher OS file watch limit.
 
-## How it works
+## Check a callback path
 
-Each translation unit is parsed by libclang on its own thread. A header with
-an include guard or `#pragma once` is walked once, by the first unit in path
-order that includes it, so a header that reads differently under different
-flags is always read the same way. Headers without a guard, like X-macro `.def` files, are
-walked in every unit that includes them, because they can expand
-differently each time.
+[dispatch.c](tests/fixtures/dispatch/dispatch.c) runs 15 deterministic entry
+points with three possible destinations. The [comparison script](scripts/compare.py)
+compiles the example, captures the calls and checks all 45 pairs. It also checks
+that `path --indirect` and `impact --indirect` agree.
 
-Internal functions are scoped by source path. For external functions with
-multiple definitions, calls inside a defining unit can resolve locally.
-References from a third unit stay on the shared declaration until there is
-a unique definition. This avoids guessing which binary was linked.
+```sh
+python scripts/compare.py target/release/callmap --cc cc --clangd clangd --output results.json
+```
 
-Calls on a named global constant table use its own initializer when known.
-Other function pointers are resolved without running anything. Every assignment,
-initializer and argument that puts a function into a field, global,
-parameter or local is recorded, and a call through that slot is connected to
-everything that reaches it. This errs on the side of showing too much: a
-call through `file->f_op->read` lists every function ever stored in the
-`read` field of any `struct file_operations`, not only the one that file
-has at run time.
+Use `--cc cl` from an MSVC developer shell on Windows. Callmap found
+all 15 observed pairs with no extras. Following clangd 23.1.0
+[incoming calls](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#callHierarchy_incomingCalls)
+through functions **and variables** found the same 15 plus six others.
+This small fixture includes cases used to develop Callmap.
 
-The server is a small HTTP server inside the same binary, and the page is
-TypeScript modules in `web/src`. The build strips the types and embeds the
-resulting JavaScript and styles in the binary.
+### Compare paths with a running program
 
-## Limits
+In [zlib 1.4](https://zlib.net/), `test/infcover.c` runs six groups of
+tests. We recorded the stacks at eight functions, including the input,
+output and allocation callbacks. Of 48 possible pairs, 24 occurred in
+this run, in 54 distinct sequences of function names.
 
-- C only. C++ is the next big piece of work.
-- Code inside `#if` branches that the compile commands switch off is not
-  indexed, because it was never compiled.
-- What a macro body names is matched by name, so two different functions
-  with the same name are told apart only by which one lives nearer the macro.
-- A pointer call shows at most 40 targets on the map; the rest are counted.
+| Query | Observed pairs found | Additional pairs | Pairs with an exact stack match |
+| --- | ---: | ---: | ---: |
+| Callmap, first path with `--indirect` | 24 | 7 | 23 |
+| Callmap, tied shortest paths among the first five | 24 | 7 | 24 |
+| clangd 23.1.0, tied shortest paths through incoming calls | 24 | 7 | 11 |
 
-## Working on it
+A pair scores one match if a candidate has exactly the observed sequence
+of functions from entry to target. For instance, `cover_back` reached
+`mem_alloc` through `inflateBackInit_`. The incoming hierarchy led through
+`mem_setup`, which stores the pointer. For `cover_inflate` to `inflate_table`
+the first Callmap path went through `inf`. The recorded paths went through
+`try`, visible in the alternatives. Additional pairs could occur with other
+inputs. This checks a single program and one clangd interface.
 
-`cargo test` runs the indexer against the small projects in
-`tests/fixtures`. The page under `web/` is checked by TypeScript without
-being compiled: `npm install` once, then `npm run check`. Changes to the
-page show up after `cargo build`, since it is embedded in the binary.
+The [Lua 5.4.8 check](tests/lua.py) indexes both executables, selects
+each CMake target and verifies six writers of `lua_State.status`. With
+explicit intermediate functions, the path to `luaY_parser` matched the
+recorded sequence of 16 calls in `luac` and 17 in `lua`. Both unconstrained
+shortest paths had 12 calls and differed from the recorded stacks.
 
-## License
+To reproduce these runs, use Python 3.12, CMake and Ninja in an x64 MSVC
+developer shell. Supply the official [Lua](https://www.lua.org/ftp/)
+and [zlib](https://zlib.net/) tarballs. Both scripts verify the archives
+and instrument separate temporary copies for the debug builds. Callmap
+reads the untouched C sources.
 
-MIT
+```powershell
+python scripts/zlib_routes.py target/release/callmap.exe zlib-1.4.tar.gz --clangd path/to/clangd.exe --output zlib.json
+python tests/lua.py target/release/callmap.exe lua-5.4.8.tar.gz --output lua.json
+```
+
+## Linux benchmark
+
+On Ubuntu 24.04 with Clang 18, the [Linux 6.12 check](https://github.com/mykvador/callmap/actions/runs/50501128380)
+indexed all 638 C translation units in an expanded x86-64 `tinyconfig`
+without compiler errors. This configuration enables networking, block
+devices, a RAM disk, procfs and sysfs.
+
+| Cold index | No changes | One file edited | Symbols | References | Edges |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 181.70 s | 0.105 s | 0.680 s | 279,257 | 1,242,037 | 408,603 |
+
+Times include CLI startup. The edit time is the median of three changes
+to a call appended to `kernel/fork.c`. The check verified the new path and
+6,495 unchanged reference IDs after each edit. It restored the file and
+checked the original counts. These timings exclude the kernel build and
+browser rendering.
+
+Two x86-64 `defconfig` runs indexed all 2,822 C translation units in the
+build without compiler errors. Both kept 6,955 reference IDs stable and
+found 22 functions writing `file.f_pos`. The watch column measures the
+time from saving `kernel/fork.c` to a search result in the local API.
+
+| Build | Cold index | No changes | CLI edit | Watch edit |
+| --- | ---: | ---: | ---: | ---: |
+| [5df93ac](https://github.com/mykvador/callmap/actions/runs/50621720447) | 1,313.50 s | 0.066 s | 0.950 s | 1.014 s |
+| [9ee4f18](https://github.com/mykvador/callmap/actions/runs/50624601340) | 1,840.94 s | 0.099 s | 1.390 s | 1.355 s |
+
+These are medians for edits on separate hosted runners. Hardware and
+builds vary. Both runs found the route from `ksys_write` through
+`vfs_write` and `new_sync_write` to `ext4_file_write_iter`. The last hop
+depends on the file's `write_iter` callback. See [the benchmark](scripts/kernel.py)
+and [the build configuration](.github/workflows/kernel.yml).
+
+## Build and test
+
+Install Rust 1.85 or newer, Node.js 24 and libclang 17 or newer.
+Point `LIBCLANG_PATH` at the directory containing the library if the loader
+cannot find it. Node is used at build time.
+
+```sh
+cargo build --release --locked
+cargo test --locked
+cargo clippy --all-targets -- -D warnings
+npm ci
+npm run check
+npm test
+```
+
+To test the browser and produce the standalone example, install Chrome
+and the Python Playwright package, then run
+
+```sh
+python scripts/demo.py target/release/callmap callmap-demo.html
+python tests/browser.py target/release/callmap callmap-demo.html
+```
+
+The [portable workflow](.github/workflows/portable.yml) runs the packaged
+executable without `LIBCLANG_PATH`. A version tag prepares a draft release
+with checksums for review.
+
+[MIT license](LICENSE)

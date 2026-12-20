@@ -15,7 +15,7 @@ WEB = ROOT / "web"
 
 def snapshot(binary, project):
     process = subprocess.Popen(
-        [binary, "open", project, "--no-browser", "--port", "17321"],
+        [binary, "open", project, "--no-browser", "--port", "0"],
         stderr=subprocess.PIPE, text=True,
     )
     try:

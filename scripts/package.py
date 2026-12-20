@@ -1,8 +1,7 @@
-"""Bundle an existing release binary with libclang and Clang's builtin headers."""
 import argparse
+import json
 import os
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -27,19 +26,32 @@ def package(binary, deps, headers, output):
         license_file = next(deps.glob("libclang-*.dist-info/**/LICENSE.TXT"))
         shutil.copy2(license_file, base / "LICENSE-LLVM.txt")
         shutil.copy2(headers / "ziglang/LICENSE", base / "LICENSE-Zig.txt")
-        # Check the installed layout, without any developer environment overrides.
         env = os.environ.copy()
         env.pop("LIBCLANG_PATH", None)
-        project = Path(tmp) / "example"
-        shutil.copytree(ROOT / "tests/fixtures/devices", project, ignore=shutil.ignore_patterns(".callmap"))
+        sample = base / "tests/fixtures/devices"
+        shutil.copytree(ROOT / "tests/fixtures/devices", sample, ignore=shutil.ignore_patterns(".callmap"))
+        project = Path(tmp) / "test project"
+        shutil.copytree(sample, project)
         (project / "check.c").write_text("#include <stddef.h>\nsize_t count(void) {return 1;}\n")
-        subprocess.run([exe, "index", project], check=True, env=env, cwd=tmp)
-        conn = sqlite3.connect(project / ".callmap/index.db")
-        errors, count = conn.execute("SELECT sum(errors),count(*) FROM units").fetchone()
-        edges = conn.execute("SELECT count(*) FROM edges WHERE kind=1").fetchone()[0]
-        conn.close()
-        if errors or count != 6 or not edges:
-            raise RuntimeError(f"Bundled parser failed ({count} units, {errors} errors, {edges} calls)")
+
+        def query(*args):
+            command = [exe, *args, project, "--json"]
+            return json.loads(subprocess.check_output(command, env=env, cwd=tmp))
+
+        index = query("index")
+        if index["units"] != 6 or index["broken"] or index["failed"] or query("doctor")["errors"]:
+            raise RuntimeError(f"Bundled parser failed: {index}")
+        callback = query("path", "main", "on_event", "--indirect")["routes"][0]
+        if len(callback[1]["evidence"]) != 2:
+            raise RuntimeError("Missing callback assignments")
+        update = query("path", "main", "device.refs", "--access", "update")["routes"][0]
+        if update[1]["sym"]["name"] != "device_open" or update[1]["line"] != 27:
+            raise RuntimeError("Missing field update")
+
+        demo = base / "callmap-demo.html"
+        subprocess.run([sys.executable, ROOT / "scripts/demo.py", exe, demo], env=env, cwd=tmp, check=True)
+        if sys.platform == "linux":
+            shutil.copy2(demo, output.parent / demo.name)
         shutil.make_archive(str(output), "zip" if sys.platform == "win32" else "gztar", tmp, "callmap")
 
 

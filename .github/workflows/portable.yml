@@ -35,6 +35,9 @@ jobs:
       RUSTFLAGS: ${{ matrix.flags }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
       - uses: dtolnay/rust-toolchain@stable
       - uses: actions/setup-python@v5
         with:
@@ -43,6 +46,12 @@ jobs:
       - name: Install libclang and the resource headers for LLVM 18
         run: >-
           python -m pip install --only-binary=:all: --no-deps --target vendor libclang==18.1.1 ziglang==0.13.0
+      - name: Check and test the browser modules
+        if: runner.os == 'Linux'
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
       - name: Test the indexer
         env:
           LIBCLANG_PATH: ${{ github.workspace }}/vendor/clang/native
@@ -50,10 +59,33 @@ jobs:
       - run: cargo build --locked --release
       - name: Package and test without LIBCLANG_PATH
         run: python scripts/package.py target/release/callmap${{ matrix.exe }} vendor vendor callmap-${{ matrix.name }}
-      - if: runner.os == 'Linux'
+      - name: Compare routes with compiled C output
+        if: runner.os != 'Windows'
+        run: python scripts/compare.py target/release/callmap --check
         env:
           LIBCLANG_PATH: ${{ github.workspace }}/vendor/clang/native
-        run: python scripts/demo.py target/release/callmap callmap-demo.html
+      - name: Test Make, CMake, watch mode and the offline demo
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq bear
+          python -m pip install playwright==1.66.1
+          mkdir portable
+          tar -xzf callmap-linux-x64.tar.gz -C portable
+          python tests/builds.py portable/callmap/bin/callmap make cmake
+          python tests/browser.py portable/callmap/bin/callmap callmap-demo.html
+      - name: Check MSVC compilation commands
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          python -m pip install ninja
+          $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
+          Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64 -no_logo'
+          Expand-Archive -LiteralPath callmap-windows-x64.zip -DestinationPath portable
+          python tests/builds.py portable/callmap/bin/callmap.exe cmake
+          python scripts/compare.py portable/callmap/bin/callmap.exe --cc cl --check
       - uses: actions/upload-artifact@v4
         with:
           name: callmap-${{ matrix.name }}

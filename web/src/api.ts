@@ -154,7 +154,7 @@ export type Hop = {
 };
 export const trace = (from: number, to: number, indirect: boolean): Promise<Hop[]> =>
   get("path?from=" + from + "&to=" + to + "&indirect=" + Number(indirect));
-export const revision = (): Promise<number | null> => get("revision");
+export const revision = (since: number): Promise<number | null> => get("revision?since=" + since);
 export const role = {
   DEF: 1,
   DECL: 2,

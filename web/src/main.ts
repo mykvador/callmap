@@ -862,21 +862,35 @@ function preferences() {
 preferences();
 
 async function watch() {
+  if (state.revision == null) return;
+  let delay = 150;
   try {
-    const current = await api.revision();
+    const current = await api.revision(state.revision);
     if (current !== state.revision) {
       const project = await api.status();
       api.invalidate();
       storeScene();
+      const sameProject = project.generation === state.generation;
+      const sourceTab = narrow.matches && ui.panes.dataset.show === "code";
+      const previous = sameProject ? state.file : null;
       applyStatus(project);
-      const previous = state.file;
       state.file = null;
       code.clear();
       find.button.disabled = true;
       ui.path.replaceChildren();
       ui.stale.hidden = true;
-      route();
-      if (previous && !hashSymbol() && !location.hash.startsWith("#/path")) {
+      const view = ui.map.firstElementChild;
+      const reload = !sameProject || !view || view.dispatchEvent(new Event("indexchange", { cancelable: true }));
+      if (reload) route();
+      if (sourceTab && sameProject) {
+        ui.panes.dataset.show = "code";
+        syncTabs();
+      }
+      const active = document.activeElement;
+      if (active?.matches('input[role="combobox"][aria-expanded="true"]')) {
+        active.dispatchEvent(new Event("indexchange"));
+      }
+      if (previous && (!reload || (!hashSymbol() && !location.hash.startsWith("#/path")))) {
         openFile(previous.id, code.mark, -1).catch(() => showPane("files"));
       }
       await loadFiles();
@@ -884,7 +898,8 @@ async function watch() {
     $("watch-status").textContent = "Watching files";
   } catch {
     $("watch-status").textContent = "Reconnecting…";
+    delay = 1000;
   }
-  setTimeout(watch, document.hidden ? 4000 : 180);
+  setTimeout(watch, document.hidden ? 4000 : delay);
 }
 start();

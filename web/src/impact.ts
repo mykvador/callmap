@@ -165,6 +165,11 @@ export function impactView(
       if (stamp === version) status.textContent = "Could not load the impact report.";
     }
   }
+  container.addEventListener("indexchange", (event) => {
+    event.preventDefault();
+    clearTimeout(timer);
+    load(false);
+  });
   filter.oninput = () => {
     ++version;
     clearTimeout(timer);

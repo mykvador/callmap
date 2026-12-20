@@ -1,10 +1,14 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use notify::{EventKind, RecursiveMode, Watcher};
 
-use crate::{IndexArgs, clang, compdb, db, index, indexer::Changes, search::Names, server::App};
+use crate::{
+    IndexArgs, clang, compdb, db, index,
+    indexer::Changes,
+    search::Names,
+    server::{App, Revisions},
+};
 
 pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
     let (send, recv) = mpsc::sync_channel(1);
@@ -42,7 +46,7 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
     }
     let names = app.names.clone();
     let db = app.db.clone();
-    let revision = Arc::new(AtomicU64::new(1));
+    let revision = Revisions::start();
     app.revision = Some(revision.clone());
     let lib = clang::load()?;
     std::thread::spawn(move || {
@@ -65,7 +69,7 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
                     None => *names = next,
                 }
             }
-            revision.fetch_add(1, Ordering::Release);
+            revision.publish();
             Ok(())
         };
         while let Ok(mut saved) = recv.recv() {

@@ -128,6 +128,10 @@ export function diagnostics(open: (file: number, line: number) => void) {
       status.textContent = "Could not read the index";
     }
   }
+  root.addEventListener("indexchange", (event) => {
+    event.preventDefault();
+    load();
+  });
   filter.oninput = () => load();
   more.onclick = () => load(true);
   load();

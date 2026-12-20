@@ -3,7 +3,9 @@ import json
 import shutil
 import subprocess
 import tempfile
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
+from http.client import HTTPConnection
+from urllib.parse import urlparse
 from pathlib import Path
 
 from playwright.sync_api import expect, sync_playwright
@@ -132,7 +134,20 @@ def check_watch(page, url, root):
     zoom = scale.inner_text()
     page.evaluate("window.loadedOnce = true")
     source = root / "main.c"
-    source.write_text(source.read_text().replace("on_event", "after_save"))
+    current = page.request.get(url + "api/revision").json()
+    query = f"api/revision?since={current}"
+    with ExitStack() as pool:
+        waiting = []
+        for _ in range(8):
+            client = HTTPConnection(urlparse(url).netloc, timeout=10)
+            pool.callback(client.close)
+            client.request("GET", "/" + query)
+            waiting.append(client)
+        assert page.request.get(url + "api/status", timeout=5000).json()["revision"] == current
+        source.write_text(source.read_text().replace("on_event", "after_save"))
+        updates = {json.loads(client.getresponse().read()) for client in waiting}
+        assert len(updates) == 1 and current not in updates, updates
+        assert page.request.get(url + query, timeout=5000).json() in updates
     expect(page.locator(".vertex .node-name", has_text="after_save")).to_have_count(1, timeout=15000)
     expect(page.locator(".vertex .node-name", has_text="on_event")).to_have_count(0)
     assert page.evaluate("window.loadedOnce")
@@ -141,6 +156,17 @@ def check_watch(page, url, root):
     expect(page.locator(".vertex.root .node-name")).to_have_text("after_save")
     results = page.request.get(url + "api/search?q=on_event").json()
     assert all(hit["name"] != "on_event" for hit in results)
+
+    page.locator("#trace").click()
+    pending = page.locator("#endpoint-1")
+    pending.fill("late_handler")
+    expect(page.locator("#matches-1")).to_contain_text("Nothing called")
+    source.write_text(source.read_text() + "\nvoid late_handler(void) {}\n")
+    expect(page.locator("#endpoint-1-hit-0")).to_contain_text("late_handler", timeout=15000)
+    expect(pending).to_be_focused()
+    expect(page.locator("#endpoint-0")).to_have_value("after_save")
+    pending.press("Enter")
+    expect(pending).to_have_value("late_handler")
 
 
 def test(browser, url, root=None):

@@ -2,7 +2,6 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
 use rusqlite::{Connection, params};
@@ -16,6 +15,9 @@ use crate::query::{Access, PathOptions, Query, read_source, relative};
 use crate::search::Names;
 use clap::ValueEnum;
 
+mod revisions;
+pub use revisions::Revisions;
+
 mod assets {
     include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 }
@@ -24,7 +26,7 @@ pub struct App {
     pub root: PathBuf,
     pub db: PathBuf,
     pub names: Arc<RwLock<Names>>,
-    pub revision: Option<Arc<AtomicU64>>,
+    pub revision: Option<Revisions>,
 }
 
 impl App {
@@ -108,6 +110,16 @@ fn handle(app: &App, conn: &Connection, addr: SocketAddr, req: Request) {
     let (path, query) = url.split_once('?').unwrap_or((&url, ""));
     let q = parse_query(query);
 
+    if path == "/api/revision" {
+        if let (Some(revision), Some(since)) =
+            (&app.revision, q.get("since").and_then(|v| v.parse().ok()))
+        {
+            revision.subscribe(since, req);
+        } else {
+            send_json(req, 200, json!(app.revision.as_ref().map(Revisions::get)));
+        }
+        return;
+    }
     if let Some(endpoint) = path.strip_prefix("/api/") {
         let result = (|| {
             let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
@@ -118,14 +130,7 @@ fn handle(app: &App, conn: &Connection, addr: SocketAddr, req: Request) {
             Ok(None) => (404, json!({ "error": "not found" })),
             Err(e) => (500, json!({ "error": e })),
         };
-        let body = serde_json::to_vec(&body).unwrap_or_default();
-        let resp = Response::from_data(body)
-            .with_status_code(status)
-            .with_header(header("Content-Type", "application/json"))
-            .with_header(header("Cache-Control", "no-store"))
-            .with_header(header("X-Content-Type-Options", "nosniff"))
-            .with_header(header("Cross-Origin-Resource-Policy", "same-origin"));
-        let _ = req.respond(resp);
+        send_json(req, status, body);
         return;
     }
 
@@ -169,6 +174,17 @@ fn handle(app: &App, conn: &Connection, addr: SocketAddr, req: Request) {
     let _ = req.respond(resp);
 }
 
+fn send_json(req: Request, status: u16, body: Value) {
+    let body = serde_json::to_vec(&body).unwrap_or_default();
+    let resp = Response::from_data(body)
+        .with_status_code(status)
+        .with_header(header("Content-Type", "application/json"))
+        .with_header(header("Cache-Control", "no-store"))
+        .with_header(header("X-Content-Type-Options", "nosniff"))
+        .with_header(header("Cross-Origin-Resource-Policy", "same-origin"));
+    let _ = req.respond(resp);
+}
+
 fn api(
     app: &App,
     conn: &Connection,
@@ -199,12 +215,9 @@ fn api(
                 "target":target,
                 "units": units,
                 "broken": broken,
-                "revision": app.revision.as_ref().map(|v| v.load(Ordering::Acquire))
+                "revision": app.revision.as_ref().map(Revisions::get)
             })))
         }
-        "revision" => Ok(Some(json!(
-            app.revision.as_ref().map(|v| v.load(Ordering::Acquire))
-        ))),
         "search" => {
             let limit = q
                 .get("limit")

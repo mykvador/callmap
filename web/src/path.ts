@@ -30,7 +30,9 @@ export function pathView(
   const skipped = readIds(query.get("skip"), 64);
   const exclusions = h("div", { class: "exclusions" });
   let version = 0;
+  let editing = false;
   const reset = () => {
+    editing = true;
     version++;
     player.replaceChildren();
     result.replaceChildren();
@@ -145,6 +147,9 @@ export function pathView(
     exclusions,
   );
   const view = h("div", { class: "finder" }, settings, form, result);
+  view.addEventListener("indexchange", (event) => {
+    if (editing || !stops.editor.hidden) event.preventDefault();
+  });
   possible.onchange = mode.select.onchange = reset;
   const navigate = (ignored: number[]) => {
     if (!stops.ready()) return;
@@ -165,6 +170,7 @@ export function pathView(
     );
   };
   async function load() {
+    editing = false;
     const stamp = ++version;
     run.disabled = true;
     try {

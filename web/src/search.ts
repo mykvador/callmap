@@ -65,7 +65,7 @@ export function search(
     input.setAttribute("aria-expanded", "true");
     select(0);
   };
-  input.addEventListener("input", async () => {
+  async function lookup() {
     const q = input.value.trim();
     const n = ++asked;
     hits = [];
@@ -80,7 +80,9 @@ export function search(
     } catch {
       if (n === asked) close();
     }
-  });
+  }
+  input.addEventListener("input", lookup);
+  input.addEventListener("indexchange", lookup);
   input.addEventListener("keydown", (e) => {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       if (list.hidden) return;

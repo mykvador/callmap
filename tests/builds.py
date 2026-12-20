@@ -45,6 +45,45 @@ def check(binary, root, system):
     assert "inc dir" in route["routes"][0][-1]["sym"]["path"]
 
 
+def check_targets(binary, root):
+    def query(*args):
+        raw = subprocess.check_output([binary, *args, root, "--json"], text=True, encoding="utf8")
+        return json.loads(raw)
+
+    (root / "common.c").write_text("int base(void) { return 1; }\n")
+    (root / "driver.c").write_text(
+        "int base(void);\n#if USE_DISK\nint disk(void) {return base();}\n"
+        "#else\nint network(void) {return base();}\n#endif\n"
+    )
+    for mode in ("disk", "network"):
+        (root / f"{mode}.c").write_text(f"int {mode}(void); int main(void) {{return {mode}();}}\n")
+    (root / "CMakeLists.txt").write_text(
+        "cmake_minimum_required(VERSION 3.16)\nproject(two C)\n"
+        "add_library(sharedcode STATIC common.c)\n"
+        "add_executable(storage disk.c driver.c)\ntarget_compile_definitions(storage PRIVATE USE_DISK=1)\n"
+        "add_executable(client network.c driver.c)\ntarget_compile_definitions(client PRIVATE USE_DISK=0)\n"
+        "target_link_libraries(storage PRIVATE sharedcode)\ntarget_link_libraries(client PRIVATE sharedcode)\n"
+    )
+    cmd = [binary, "compdb", root, "--target", "storage"]
+    subprocess.check_output(cmd)
+    assert not (root / "build").exists()
+    subprocess.check_output([*cmd, "--run"])
+    database = root / "build/compile_commands.json"
+    original = database.read_bytes()
+    for target, name in (("storage", "disk"), ("client", "network"), ("storage", "disk")):
+        summary = query("index", "--target", target)
+        assert summary["units"] == 3 and not summary["broken"], summary
+        assert query("index", "--target", target)["parsed"] == 0
+        route = query("path", "main", "base")["routes"][0]
+        assert [s["sym"]["name"] for s in route] == ["main", name, "base"], route
+        assert route[0]["path"] == name + ".c"
+    missing = subprocess.run([binary, "index", root, "--target", "missing"], capture_output=True)
+    assert missing.returncode and b"storage" in missing.stderr and b"client" in missing.stderr
+    assert query("path", "main", "base")["routes"][0][1]["sym"]["name"] == "disk"
+    assert query("index")["units"] == 4
+    assert database.read_bytes() == original
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
@@ -53,6 +92,9 @@ def main():
     for system in args.systems:
         with tempfile.TemporaryDirectory(prefix="callmap project ") as tmp:
             check(args.binary.resolve(), Path(tmp), system)
+        if system == "cmake":
+            with tempfile.TemporaryDirectory(prefix="callmap targets ") as tmp:
+                check_targets(args.binary.resolve(), Path(tmp))
 
 
 if __name__ == "__main__":

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+mod cmake;
 mod generate;
 pub use generate::Generate;
 
@@ -21,6 +22,7 @@ struct Entry {
     arguments: Option<Vec<String>>,
     #[serde(default)]
     command: Option<String>,
+    output: Option<String>,
 }
 
 pub fn find(root: &Path) -> Option<PathBuf> {
@@ -33,19 +35,34 @@ pub fn find(root: &Path) -> Option<PathBuf> {
 pub struct Database {
     path: PathBuf,
     text: String,
+    target: Option<cmake::Selection>,
 }
 
 impl Database {
     pub fn read(path: &Path) -> io::Result<Self> {
         let path = canonical(path)?;
         let text = fs::read_to_string(&path)?;
-        Ok(Self { path, text })
+        Ok(Self {
+            path,
+            text,
+            target: None,
+        })
+    }
+
+    pub fn select(mut self, name: Option<&str>) -> io::Result<Self> {
+        self.target = name
+            .map(|name| cmake::Selection::new(&self.path, name))
+            .transpose()?;
+        Ok(self)
     }
 
     pub fn key(&self, root: &Path) -> String {
         use std::hash::{DefaultHasher, Hash, Hasher};
         let mut hash = DefaultHasher::new();
         (root, &self.path, &self.text, defaults()).hash(&mut hash);
+        if let Some(target) = &self.target {
+            target.hash(&mut hash);
+        }
         format!("1:{:016x}", hash.finish())
     }
 
@@ -54,6 +71,10 @@ impl Database {
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
 
         let base = self.path.parent().unwrap_or(Path::new("."));
+        let entries = match &self.target {
+            Some(scope) => scope.filter(base, entries)?,
+            None => entries,
+        };
         let mut flags = Flags::new();
         let mut seen = BTreeSet::new();
         let mut units = Vec::new();

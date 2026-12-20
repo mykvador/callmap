@@ -17,6 +17,7 @@ pub struct Options {
     pub root: PathBuf,
     pub db: PathBuf,
     pub compdb: Option<PathBuf>,
+    pub target: Option<String>,
     pub jobs: usize,
     pub verbose: bool,
 }
@@ -161,6 +162,11 @@ pub fn run(opts: &Options, mut session: Option<&mut clang::Session>) -> Result<S
         conn.execute(
             "INSERT OR IGNORE INTO meta(key,value) VALUES ('generation',lower(hex(randomblob(12))))",
             [],
+        )?;
+        conn.execute(
+            "INSERT INTO meta(key,value) VALUES('cmake_target',?1)
+             ON CONFLICT(key) DO UPDATE SET value=excluded.value WHERE value!=excluded.value",
+            [opts.target.as_deref().unwrap_or("")],
         )?;
         let commands = opts
             .compdb
@@ -317,6 +323,12 @@ fn parse(
 
 fn input(conn: &Connection, opts: &Options) -> Result<Option<Vec<Unit>>, String> {
     let Some(path) = &opts.compdb else {
+        if opts.target.is_some() {
+            return Err(
+                "--target requires a CMake compilation database. Run callmap compdb --run first"
+                    .into(),
+            );
+        }
         eprintln!(
             "no compile_commands.json found, guessing include paths. Try callmap compdb to see build options"
         );
@@ -325,7 +337,9 @@ fn input(conn: &Connection, opts: &Options) -> Result<Option<Vec<Unit>>, String>
         return Ok(Some(compdb::guess(&opts.root)));
     };
     let error = |e| format!("{}: {e}", path.display());
-    let database = Database::read(path).map_err(error)?;
+    let database = Database::read(path)
+        .and_then(|db| db.select(opts.target.as_deref()))
+        .map_err(error)?;
     let key = database.key(&opts.root);
     let cached: Option<String> = conn
         .query_row(
@@ -752,6 +766,7 @@ mod tests {
             db: root.join("watched.db"),
             root: root.clone(),
             compdb: Some(commands.clone()),
+            target: None,
             jobs: 1,
             verbose: false,
         };

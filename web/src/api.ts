@@ -224,6 +224,7 @@ export const overview = (): Promise<Overview> => get("overview");
 
 export type Status = {
   name: string;
+  target?: string | null;
   generation: string;
   units: number;
   broken: number;

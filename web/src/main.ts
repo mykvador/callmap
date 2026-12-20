@@ -707,7 +707,8 @@ function quickActions() {
 
 function applyStatus(project: api.Status) {
   state.projectName = project.name;
-  ui.project.textContent = project.name;
+  ui.project.textContent = project.target ? project.name + " · " + project.target : project.name;
+  ui.project.title = project.target ? "CMake target · " + project.target : project.name;
   if (state.generation !== project.generation) {
     state.generation = project.generation;
     saved.load(project.generation);

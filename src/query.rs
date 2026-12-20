@@ -965,6 +965,7 @@ void stores_and_calls(void){callback(a); a();}
                 root: root.clone(),
                 db: db.clone(),
                 compdb: None,
+                target: None,
                 jobs: 1,
                 verbose: false,
             },

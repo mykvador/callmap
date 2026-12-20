@@ -69,6 +69,8 @@ struct IndexArgs {
         help = "compile_commands.json to use instead of looking for one"
     )]
     compdb: Option<PathBuf>,
+    #[arg(long, help = "Index only this CMake target and its dependencies")]
+    target: Option<String>,
     #[arg(short, long, help = "Parallel parsers")]
     jobs: Option<usize>,
     #[arg(short, long, help = "Print every file as it is indexed")]
@@ -113,6 +115,7 @@ fn index(
         root,
         db: dir.join("index.db"),
         compdb,
+        target: args.target.clone(),
         jobs,
         verbose: args.verbose,
     };

@@ -183,18 +183,20 @@ fn api(
     };
     match endpoint {
         "status" => {
-            let (generation, units, broken): (String, i64, i64) = conn
+            let (generation, units, broken, target): (String, i64, i64, Option<String>) = conn
                 .query_row(
                     "SELECT (SELECT value FROM meta WHERE key='generation'),
-                        count(*), count(*) FILTER (WHERE errors>0)
+                        count(*), count(*) FILTER (WHERE errors>0),
+                        (SELECT nullif(value,'') FROM meta WHERE key='cmake_target')
                  FROM units",
                     [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
                 )
                 .map_err(|e| e.to_string())?;
             Ok(Some(json!({
                 "name": app.root.file_name().unwrap_or_default().to_string_lossy(),
                 "generation": generation,
+                "target":target,
                 "units": units,
                 "broken": broken,
                 "revision": app.revision.as_ref().map(|v| v.load(Ordering::Acquire))

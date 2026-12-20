@@ -25,6 +25,7 @@ pub fn run() -> ExitCode {
         index: crate::IndexArgs {
             root,
             compdb: None,
+            target: None,
             jobs: None,
             verbose: false,
         },

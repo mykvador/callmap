@@ -21,6 +21,8 @@ pub struct Generate {
     system: Option<System>,
     #[arg(long, help = "CMake output directory (default: build)")]
     build_dir: Option<PathBuf>,
+    #[arg(long, help = "Check one CMake target and its dependencies")]
+    target: Option<String>,
     #[arg(long, help = "Execute the build commands in a trusted project")]
     run: bool,
     #[arg(last = true, help = "Arguments for cmake or make")]
@@ -28,6 +30,7 @@ pub struct Generate {
 }
 
 struct Plan {
+    cmake: bool,
     commands: Vec<Command>,
     database: PathBuf,
 }
@@ -75,6 +78,9 @@ impl Generate {
         let system = self.system.map_or_else(|| detect(root), Ok)?;
         if self.build_dir.is_some() && !matches!(system, System::Cmake) {
             return Err("--build-dir is only valid for CMake".into());
+        }
+        if self.target.is_some() && !matches!(system, System::Cmake) {
+            return Err("--target requires CMake".into());
         }
         let mut commands = Vec::new();
         let dir = match system {
@@ -126,6 +132,7 @@ impl Generate {
             }
         };
         Ok(Plan {
+            cmake: matches!(system, System::Cmake),
             commands,
             database: dir.join("compile_commands.json"),
         })
@@ -134,10 +141,18 @@ impl Generate {
     pub fn prepare(&self) -> Result<(), String> {
         let root = canonical(&self.root).map_err(|e| format!("{}: {e}", self.root.display()))?;
         let Plan {
+            cmake,
             mut commands,
             database,
         } = self.plan(&root)?;
         println!("Project: {}", root.display());
+        if let Some(target) = &self.target {
+            println!("CMake target: {target}");
+        }
+        if cmake && self.run {
+            super::cmake::request(database.parent().unwrap())
+                .map_err(|e| format!("cannot request CMake target information: {e}"))?;
+        }
         for cmd in &mut commands {
             let program = display_arg(cmd.get_program());
             let args = cmd
@@ -164,7 +179,7 @@ impl Generate {
             return Ok(());
         }
         let units = Database::read(&database)
-            .and_then(|db| db.units())
+            .and_then(|db| db.select(self.target.as_deref())?.units())
             .map_err(|e| format!("{}: {e}", database.display()))?;
         if units.is_empty() {
             return Err(format!("no C files in {}", database.display()));
@@ -174,7 +189,10 @@ impl Generate {
         println!("{count} C {files}");
         let project = display_arg(self.root.as_os_str());
         let path = display_arg(database.as_os_str());
-        println!("callmap open {project} -p {path}");
+        let target = self.target.as_deref().map_or_else(String::new, |name| {
+            format!(" --target {}", display_arg(OsStr::new(name)))
+        });
+        println!("callmap open {project} -p {path}{target}");
         Ok(())
     }
 }
@@ -188,6 +206,7 @@ mod tests {
             root: PathBuf::new(),
             system: Some(system),
             build_dir: None,
+            target: None,
             run: false,
             args: args.iter().map(|a| a.to_string()).collect(),
         }

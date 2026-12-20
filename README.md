@@ -241,8 +241,8 @@ to a call appended to `kernel/fork.c`. The check verified the new path and
 checked the original counts. These timings exclude the kernel build and
 browser rendering.
 
-Two x86-64 `defconfig` runs indexed all 2,822 C translation units in the
-build without compiler errors. Both kept 6,955 reference IDs stable and
+Three x86-64 `defconfig` runs indexed all 2,822 C translation units in the
+build without compiler errors. All kept 6,955 reference IDs stable and
 found 22 functions writing `file.f_pos`. The watch column measures the
 time from saving `kernel/fork.c` to a search result in the local API.
 
@@ -250,9 +250,14 @@ time from saving `kernel/fork.c` to a search result in the local API.
 | --- | ---: | ---: | ---: | ---: |
 | [5df93ac](https://github.com/mykvador/callmap/actions/runs/50621720447) | 1,313.50 s | 0.066 s | 0.950 s | 1.014 s |
 | [9ee4f18](https://github.com/mykvador/callmap/actions/runs/50624601340) | 1,840.94 s | 0.099 s | 1.390 s | 1.355 s |
+| [30c6b6a](https://github.com/mykvador/callmap/actions/runs/50638981162) | 817.27 s | 0.084 s | 0.719 s | 0.527 s |
 
-These are medians for edits on separate hosted runners. Hardware and
-builds vary. Both runs found the route from `ksys_write` through
+Each edit column reports a median. Hardware and builds vary between runs.
+With `30c6b6a`, the first save took 1.361 s to appear in search, including
+the initial header cache build. The next four took 0.514–0.532 s. Editing
+a header or changing compiler options can invalidate the cache.
+
+All three runs found the route from `ksys_write` through
 `vfs_write` and `new_sync_write` to `ext4_file_write_iter`. The last hop
 depends on the file's `write_iter` callback. See [the benchmark](scripts/kernel.py)
 and [the build configuration](.github/workflows/kernel.yml).

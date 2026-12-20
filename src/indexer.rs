@@ -701,3 +701,78 @@ impl Progress {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn snapshot(db: &Path) -> Vec<String> {
+        let conn = db::open_ro(db).unwrap();
+        conn.prepare(
+            "SELECT json_array('occ',f.path,o.start,o.len,o.line,s.usr,o.role,c.usr,r.usr,o.element)
+             FROM occurrences o JOIN symbols s ON s.id=o.symbol JOIN files f ON f.id=o.file
+             LEFT JOIN symbols c ON c.id=o.container LEFT JOIN symbols r ON r.id=o.receiver
+             UNION ALL
+             SELECT json_array('edge',s.usr,t.usr,e.kind,e.roles,e.n)
+             FROM edges e JOIN symbols s ON s.id=e.src JOIN symbols t ON t.id=e.dst
+             UNION ALL
+             SELECT json_array('dep',f.path,d.reached) FROM files f JOIN unit_deps d ON d.file=f.id
+             ORDER BY 1",
+        ).unwrap().query_map([], |r|r.get(0)).unwrap().collect::<rusqlite::Result<_>>().unwrap()
+    }
+
+    #[test]
+    fn watched_edits_match_fresh_indexes_after_header_and_flag_changes() {
+        let path = std::env::temp_dir().join(format!("callmap-preamble-{}", std::process::id()));
+        fs::create_dir_all(&path).unwrap();
+        let root = compdb::canonical(&path).unwrap();
+        let src = root.join("main.c");
+        let header = root.join("value.h");
+        let commands = root.join("compile_commands.json");
+        fs::write(
+            root.join("types.h"),
+            "#pragma once\n#include \"value.h\"\nstruct entry {int state;};\n",
+        )
+        .unwrap();
+        let config = |value: u8| {
+            let db = serde_json::json!([{
+                "directory":root,"file":"main.c",
+                "arguments":["clang",format!("-DFLAG={value}"),"-c","main.c"]
+            }]);
+            fs::write(&commands, db.to_string()).unwrap();
+        };
+        let edit = |suffix: &str| {
+            fs::write(&src, format!("#include \"types.h\"\n#if FLAG\n#define APPLY(v) (v)--\n#endif\nvoid update{suffix}(struct entry *p) {{ APPLY(p->state); }}\n")).unwrap()
+        };
+        config(0);
+        fs::write(&header, "#define APPLY(v) (v)++\n").unwrap();
+        let mut cache = clang::Session::new(&clang::load().unwrap()).unwrap();
+        let mut opts = Options {
+            db: root.join("watched.db"),
+            root: root.clone(),
+            compdb: Some(commands.clone()),
+            jobs: 1,
+            verbose: false,
+        };
+        for step in 0..5 {
+            match step {
+                0 => edit(""),
+                1 => edit("_next"),
+                2 => fs::write(&header, "#define APPLY(v) (v) = 0\n").unwrap(),
+                3 => config(1),
+                _ => edit("_last_version"),
+            }
+            let live = run(&opts, Some(&mut cache)).unwrap();
+            assert_eq!(live.with_errors, 0);
+            assert_eq!(live.reindexed, 1);
+            let prev = std::mem::replace(&mut opts.db, root.join(format!("fresh{step}.db")));
+            let clean = run(&opts, None).unwrap();
+            assert_eq!(live.symbols, clean.symbols);
+            assert_eq!(snapshot(&prev), snapshot(&opts.db), "step {step}");
+            opts.db = prev;
+        }
+        drop(cache);
+        let _ = fs::remove_dir_all(root);
+    }
+}

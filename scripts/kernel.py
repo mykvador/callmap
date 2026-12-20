@@ -1,4 +1,5 @@
 import argparse
+from collections import Counter
 import json
 import sqlite3
 import statistics
@@ -27,11 +28,13 @@ def sample_sites(root, sample, length=None):
         ).fetchall()
 
 
-def live_edits(binary, root, sample):
+def live_edits(binary, root, sample, database=None):
     baseline = sample_sites(root, sample)
     started = time.monotonic()
     original = sample.read_bytes()
     command = [binary, "open", root, "--watch", "--port", "0", "--no-browser"]
+    if database:
+        command.extend(["-p", database])
     process = subprocess.Popen(command, stderr=subprocess.PIPE, text=True, encoding="utf8")
     try:
         for line in process.stderr:
@@ -75,8 +78,12 @@ def live_edits(binary, root, sample):
             assert len(path["routes"][0]) == 2
             edits.append(elapsed)
             print("Live refresh", elapsed, "s", flush=True)
-        assert sample_sites(root, sample) == baseline
+        final = sample_sites(root, sample)
+        if final != baseline:
+            print("Stable original sites", len(set(final) & set(baseline)), "of", len(baseline),
+                  "remaining", len(final), flush=True)
         return {
+            "same_ids": final == baseline,
             "unchanged_sites": len(baseline),
             "startup_seconds": round(startup, 4),
             "overview_seconds": round(overview_seconds, 4),
@@ -188,6 +195,48 @@ def check_write_path(binary, root):
     return {"wall_seconds": route["wall_seconds"], "steps": hops}
 
 
+def unit_facts(root, sample):
+    with sqlite3.connect(root / ".callmap/index.db") as conn:
+        sites = conn.execute("""
+            SELECT substr(f.path,?),o.start,o.line,s.name,s.usr,o.role,c.name,r.name,o.element
+            FROM occurrences o JOIN units u ON u.id=o.unit JOIN files f ON f.id=o.file
+            JOIN symbols s ON s.id=o.symbol LEFT JOIN symbols c ON c.id=o.container
+            LEFT JOIN symbols r ON r.id=o.receiver WHERE u.file=?
+        """, (len(str(root)) + 2, str(sample))).fetchall()
+        includes = conn.execute("""
+            SELECT f.path,d.reached FROM unit_deps d JOIN files f ON f.id=d.file
+            JOIN units u ON u.id=d.unit WHERE u.file=?
+        """, (str(sample),)).fetchall()
+    return Counter(sites), Counter(includes)
+
+
+def preflight(binary, root):
+    if (root / ".callmap").exists():
+        raise ValueError("Use a disposable kernel build without an existing index")
+    files = {"kernel/fork.c", "fs/ext4/file.c", "mm/memory.c", "fs/read_write.c", "init/main.c"}
+    sources = {root / name for name in files}
+    entries = json.loads((root / "compile_commands.json").read_text())
+    subset = [e for e in entries if (Path(e["directory"]) / e["file"]).resolve() in sources]
+    database = root.parent / "callmap-probe.json"
+    database.write_text(json.dumps(subset))
+    sample = root / "kernel/fork.c"
+    first = run(binary, root, "index", "-p", database)
+    print("Sample index", first, flush=True)
+    assert not first["broken"] and first["units"] >= 3
+    if (root / "fs/ext4/file.o").is_file():
+        check_write_path(binary, root)
+    before = unit_facts(root, sample)
+    timings = live_edits(binary, root, sample, database)
+    print("Sample watch", timings, flush=True)
+    after = unit_facts(root, sample)
+    for label, old, new in zip(("sites", "includes"), before, after):
+        for sign, diff in (("removed", old - new), ("added", new - old)):
+            print(label, sign, sum(diff.values()), "examples", list(diff)[:8], flush=True)
+    assert before == after, "Watching changed the unit after restoring the source"
+    assert timings["same_ids"]
+    (root / ".callmap").rename(root.parent / "callmap-probe-index")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Measure a disposable Linux kernel build")
     parser.add_argument("binary", type=Path)
@@ -195,10 +244,12 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     binary, root = args.binary.resolve(), args.root.resolve()
+    preflight(binary, root)
     summary = benchmark(binary, root)
     args.output.write_text(json.dumps(summary, indent=2) + "\n")
     summary["watch"] = live_edits(binary, root, root / "kernel/fork.c")
     args.output.write_text(json.dumps(summary, indent=2) + "\n")
+    assert summary["watch"]["same_ids"]
     final = run(binary, root, "index")
     assert final["parsed"] == 0
     for key in ("symbols", "references", "edges", "broken"):

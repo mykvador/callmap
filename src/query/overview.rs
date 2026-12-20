@@ -142,7 +142,7 @@ impl Query<'_> {
                     let Some(site) = self.call_sites(src, slot)?.first().copied() else {
                         continue;
                     };
-                    if let [dst] = walk.targets(site)? {
+                    if let [dst] = walk.targets(&site)? {
                         if *dst != root && !next.contains(dst) {
                             callback = Some(*dst);
                             break;

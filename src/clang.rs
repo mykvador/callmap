@@ -346,6 +346,12 @@ impl Cursor {
         }
     }
 
+    pub fn is_volatile(self) -> bool {
+        unsafe {
+            clang_isVolatileQualifiedType(clang_getCanonicalType(clang_getCursorType(self.0))) != 0
+        }
+    }
+
     pub fn initializer(self) -> Option<Cursor> {
         let c = Cursor(unsafe { clang_Cursor_getVarDeclInitializer(self.0) });
         (!c.is_invalid()).then_some(c)

@@ -87,12 +87,21 @@ impl Walk<'_, '_> {
         if self.pointers {
             for slot in self.query.holders(state.id)? {
                 for (caller, _, _) in self.query.edges(slot, EdgeKind::CallVia, true)? {
-                    let Some(site) = self.matching(caller, slot, state.id)?.into_iter().next()
+                    let sites = self.matching(caller, slot, state.id)?;
+                    let Some(site) = sites
+                        .iter()
+                        .find(|s| s.bound.is_some())
+                        .or(sites.first())
+                        .copied()
                     else {
                         continue;
                     };
                     let mut node = State::new(caller);
-                    if let Some(param) = self.query.parameter(slot, caller)? {
+                    if let Some(param) = self
+                        .query
+                        .parameter(slot, caller)?
+                        .filter(|_| site.bound.is_none())
+                    {
                         node.required = Some(Required {
                             slot: param,
                             target: state.id,
@@ -185,6 +194,28 @@ impl Query<'_> {
         target: i64,
         callers: &[Step],
     ) -> Result<Vec<Assignment>> {
+        if site.bound == Some(target) {
+            let mut stmt = self.conn.prepare_cached(
+                "SELECT file,line FROM assigns WHERE slot=?1 AND value=?2 AND file=?3 AND start<?4
+                 ORDER BY start DESC LIMIT 1",
+            )?;
+            let at = stmt
+                .query_row(params![site.slot, target, site.file, site.start], |r| {
+                    Ok((r.get(0)?, r.get(1)?))
+                })
+                .optional()?;
+            if let (Some((file, line)), Some(slot), Some(value)) =
+                (at, self.sym(site.slot)?, self.sym(target)?)
+            {
+                return Ok(vec![Assignment {
+                    slot,
+                    value,
+                    file,
+                    line,
+                    path: self.file_path(file)?,
+                }]);
+            }
+        }
         let mut evidence = Vec::new();
         let mut slot = site.slot;
         for caller in callers.iter().rev() {

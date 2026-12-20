@@ -345,7 +345,7 @@ impl<'a> Query<'a> {
             let mut it = item(s, count, roles);
             let mut targets = HashSet::new();
             for site in self.call_sites(id, slot)? {
-                targets.extend(walk.targets(site)?.iter().copied());
+                targets.extend(walk.targets(&site)?.iter().copied());
             }
             it.set_children(self.target_items(targets.into_iter().collect())?);
             via.push(it);

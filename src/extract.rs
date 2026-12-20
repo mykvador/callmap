@@ -580,7 +580,18 @@ impl Extractor<'_> {
                 self.reference(c, ctx, None);
                 self.children(c, ctx.read());
             }
-            CXCursor_CallExpr => self.call(c, ctx),
+            CXCursor_CompoundStmt => {
+                let mut previous = None;
+                for stmt in c.children() {
+                    if stmt.kind() == CXCursor_CallExpr {
+                        self.call(stmt, ctx, previous);
+                    } else {
+                        self.walk(stmt, ctx);
+                    }
+                    previous = Some(stmt);
+                }
+            }
+            CXCursor_CallExpr => self.call(c, ctx, None),
             CXCursor_BinaryOperator => self.binary(c, ctx),
             CXCursor_CompoundAssignOperator => {
                 let kids = c.children();
@@ -839,12 +850,75 @@ impl Extractor<'_> {
         }
     }
 
-    fn call(&mut self, c: Cursor, ctx: Ctx) {
+    fn bound_call(&mut self, prior: Cursor, callee: Cursor, owner: u32) -> Option<()> {
+        let expr = strip(callee)?;
+        if expr.kind() != CXCursor_DeclRefExpr {
+            return None;
+        }
+        let decl = expr.referenced()?;
+        if !matches!(decl.kind(), CXCursor_ParmDecl | CXCursor_VarDecl)
+            || !decl.is_function_pointer()
+            || decl.is_volatile()
+            || (decl.kind() == CXCursor_VarDecl && !decl.has_local_storage())
+        {
+            return None;
+        }
+        let rhs = match prior.kind() {
+            CXCursor_BinaryOperator if prior.binary_op() == CXBinaryOperator_Assign => {
+                let pair = prior.children();
+                let [lhs, rhs] = pair.as_slice() else {
+                    return None;
+                };
+                let lhs = strip(*lhs)?;
+                if lhs.kind() != CXCursor_DeclRefExpr || !lhs.referenced()?.same(decl) {
+                    return None;
+                }
+                *rhs
+            }
+            CXCursor_DeclStmt if matches!(prior.children().as_slice(), [var] if var.same(decl)) => {
+                decl.initializer()?
+            }
+            _ => return None,
+        };
+        let mut value = strip(rhs)?;
+        if value.kind() == CXCursor_UnaryOperator && value.unary_op() == CXUnaryOperator_AddrOf {
+            value = strip(*value.children().first()?)?;
+        }
+        let function = value.referenced()?;
+        if value.kind() != CXCursor_DeclRefExpr || function.kind() != CXCursor_FunctionDecl {
+            return None;
+        }
+        let slot = self.symbol(decl);
+        let symbol = self.symbol(function);
+        if slot == NONE || symbol == NONE {
+            return None;
+        }
+        self.record(
+            expr.location()?,
+            &decl.spelling(),
+            slot,
+            role::CALL,
+            owner,
+            Some(Table {
+                symbol,
+                element: None,
+            }),
+        );
+        Some(())
+    }
+
+    fn call(&mut self, c: Cursor, ctx: Ctx, previous: Option<Cursor>) {
         let kids = c.children();
         let Some((callee, args)) = kids.split_first() else {
             return;
         };
-        self.walk(*callee, ctx.with(NONE, role::CALL));
+        if !args.is_empty()
+            || previous
+                .and_then(|p| self.bound_call(p, *callee, ctx.container))
+                .is_none()
+        {
+            self.walk(*callee, ctx.with(NONE, role::CALL));
+        }
 
         let target = strip(*callee)
             .filter(|e| e.kind() == CXCursor_DeclRefExpr)

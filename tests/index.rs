@@ -715,6 +715,14 @@ void right_alias(void) { indirect(blue); }
 void send(cb fn) { cb copy = fn; invoke(copy); }
 void left_copy(void) { send(red); }
 void right_copy(void) { send(blue); }
+void maybe(cb fn, int flag) { if (flag) fn = blue; fn(); }
+void conditional(int flag) { maybe(red, flag); }
+void sequence(void) {
+    cb fn = red;
+    fn();
+    fn = &blue;
+    fn();
+}
 "#,
     )
     .unwrap();
@@ -771,6 +779,12 @@ void right_copy(void) { send(blue); }
     assert_eq!(paths[0][3]["evidence"][0]["line"], 12);
     assert_eq!(paths[0][3]["evidence"][1]["line"], 14);
     assert_eq!(routes("overwritten").len(), 1);
+    let red = |name| query(&["path", name, "red"]);
+    assert!(red("overwritten")["routes"].as_array().unwrap().is_empty());
+    assert_eq!(routes("conditional").len(), 1);
+    assert_eq!(red("conditional")["routes"][0][1]["sym"]["name"], "maybe");
+    assert_eq!(routes("sequence")[0][0]["line"], 30);
+    assert_eq!(red("sequence")["routes"][0][0]["line"], 28);
     let impact = query(&["impact", "blue", "--depth", "6"]);
     let rows = impact["rows"].as_array().unwrap();
     let names: BTreeSet<_> = rows

@@ -52,6 +52,7 @@ struct Table {
 pub(super) struct CallSite {
     pub slot: i64,
     table: Option<Table>,
+    bound: Option<i64>,
     pub file: i64,
     pub line: i64,
     pub start: i64,
@@ -72,7 +73,10 @@ impl<'q, 'c> Walk<'q, 'c> {
         }
     }
 
-    pub(super) fn targets(&mut self, site: CallSite) -> Result<&[i64]> {
+    pub(super) fn targets<'s>(&'s mut self, site: &'s CallSite) -> Result<&'s [i64]> {
+        if let Some(target) = &site.bound {
+            return Ok(std::slice::from_ref(target));
+        }
         self.targets_for(site.slot, site.table)
     }
 
@@ -92,7 +96,7 @@ impl<'q, 'c> Walk<'q, 'c> {
     ) -> Result<Vec<CallSite>> {
         let mut matches = Vec::new();
         for site in self.query.call_sites(caller, slot)? {
-            if self.targets(site)?.contains(&target) {
+            if self.targets(&site)?.contains(&target) {
                 matches.push(site);
             }
         }
@@ -103,18 +107,23 @@ impl<'q, 'c> Walk<'q, 'c> {
 impl Query<'_> {
     pub(super) fn call_sites(&self, caller: i64, slot: i64) -> Result<Vec<CallSite>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT DISTINCT file,line,start,receiver,element FROM occurrences
-             WHERE container=?1 AND symbol=?2 AND role & 4 != 0 ORDER BY file,start,receiver,element",
+            "SELECT DISTINCT o.file,o.line,o.start,o.receiver,o.element,r.kind FROM occurrences o
+             LEFT JOIN symbols r ON r.id=o.receiver
+             WHERE o.container=?1 AND o.symbol=?2 AND o.role & 4 != 0
+             ORDER BY o.file,o.start,o.receiver,o.element",
         )?;
         stmt.query_map([caller, slot], |r| {
             let element = r.get(4)?;
+            let kind = r.get::<_, Option<u8>>(5)?.map(Kind::from_u8);
+            let receiver = r.get::<_, Option<i64>>(3)?;
             Ok(CallSite {
                 slot,
                 file: r.get(0)?,
                 line: r.get(1)?,
                 start: r.get(2)?,
-                table: r
-                    .get::<_, Option<i64>>(3)?
+                bound: receiver.filter(|_| kind == Some(Kind::Function)),
+                table: receiver
+                    .filter(|_| kind != Some(Kind::Function))
                     .map(|symbol| Table { symbol, element }),
             })
         })?

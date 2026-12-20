@@ -5,6 +5,31 @@ use crate::{db::Result, model::Kind};
 use serde::Serialize;
 use std::collections::{HashMap, HashSet};
 
+#[derive(Default)]
+pub struct PathOptions {
+    pub indirect: bool,
+    pub limit: usize,
+    pub avoid: Vec<i64>,
+    pub via: Vec<i64>,
+    pub access: Access,
+}
+
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
+struct Visit {
+    node: State,
+    pending: usize,
+}
+
+impl Visit {
+    fn at(node: State, via: &[i64]) -> Self {
+        let matched = usize::from(via.last() == Some(&node.id));
+        Self {
+            node,
+            pending: via.len() - matched,
+        }
+    }
+}
+
 #[derive(Serialize)]
 pub struct Routes {
     pub routes: Vec<Vec<Hop>>,
@@ -25,18 +50,20 @@ impl Search<'_, '_> {
         end: i64,
         avoid: &HashSet<i64>,
         skip: &HashSet<i64>,
+        via: &[i64],
     ) -> Result<Option<Vec<Step>>> {
         if avoid.contains(&start.node.id) || avoid.contains(&end) {
             return Ok(None);
         }
-        let mut frontier = vec![start.node];
-        let mut parent = HashMap::from([(start.node, (start.node, start))]);
-        let mut distance = HashMap::from([(start.node, (0, 0))]);
+        let origin = Visit::at(start.node, via);
+        let mut frontier = vec![origin];
+        let mut parent = HashMap::from([(origin, (origin, start))]);
+        let mut distance = HashMap::from([(origin, (0, 0))]);
         let mut depth = 0;
         while !frontier.is_empty() {
             if let Some(&found) = frontier
                 .iter()
-                .filter(|s| s.id == end)
+                .filter(|s| s.node.id == end && s.pending == 0)
                 .min_by_key(|s| distance[s])
             {
                 let mut node = found;
@@ -44,7 +71,7 @@ impl Search<'_, '_> {
                 loop {
                     let (next, step) = parent[&node];
                     path.push(step);
-                    if node == start.node {
+                    if node == origin {
                         break;
                     }
                     node = next;
@@ -58,16 +85,18 @@ impl Search<'_, '_> {
                 if self.remaining == 0 {
                     return Ok(None);
                 }
-                let edges = match self.next.entry(node) {
+                let edges = match self.next.entry(node.node) {
                     std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
                     std::collections::hash_map::Entry::Vacant(e) => {
-                        e.insert(self.walk.incoming(node)?)
+                        e.insert(self.walk.incoming(node.node)?)
                     }
                 };
                 self.remaining = self.remaining.saturating_sub(1 + edges.len());
                 for &step in edges.iter() {
-                    let src = step.node;
-                    if avoid.contains(&src.id) || (node == start.node && skip.contains(&src.id)) {
+                    let src = Visit::at(step.node, &via[..node.pending]);
+                    if avoid.contains(&step.node.id)
+                        || (node == origin && skip.contains(&step.node.id))
+                    {
                         continue;
                     }
                     let cost = (depth, distance[&node].1 + usize::from(step.via.is_some()));
@@ -90,6 +119,7 @@ impl Search<'_, '_> {
         first: Vec<Step>,
         limit: usize,
         avoid: &HashSet<i64>,
+        via: &[i64],
     ) -> Result<Vec<Vec<Step>>> {
         let to = first.last().unwrap().node.id;
         let mut seen = HashSet::from([ids(&first)]);
@@ -98,6 +128,7 @@ impl Search<'_, '_> {
         while routes.len() < limit {
             let last = routes.last().unwrap();
             let mut banned = avoid.clone();
+            let mut pending = via;
             for i in 0..last.len() - 1 {
                 let skip = routes
                     .iter()
@@ -110,7 +141,7 @@ impl Search<'_, '_> {
                     })
                     .map(|p| p[i + 1].node.id)
                     .collect();
-                if let Some(spur) = self.shortest(last[i], to, &banned, &skip)? {
+                if let Some(spur) = self.shortest(last[i], to, &banned, &skip, pending)? {
                     let mut candidate = last[..=i].to_vec();
                     candidate.extend_from_slice(&spur[1..]);
                     if seen.insert(ids(&candidate)) {
@@ -120,6 +151,7 @@ impl Search<'_, '_> {
                 if self.remaining == 0 {
                     return Ok(routes);
                 }
+                pending = &pending[..Visit::at(last[i].node, pending).pending];
                 banned.insert(last[i].node.id);
             }
             let Some((index, _)) = candidates
@@ -142,21 +174,32 @@ fn ids(path: &[Step]) -> Vec<i64> {
 impl Query<'_> {
     pub fn path(&self, from: i64, to: i64, indirect: bool) -> Result<Option<Vec<Hop>>> {
         Ok(self
-            .paths(from, to, indirect, 1, &[], Access::Any)?
+            .paths(
+                from,
+                to,
+                PathOptions {
+                    indirect,
+                    ..Default::default()
+                },
+            )?
             .map(|mut p| p.routes.pop().unwrap_or_default()))
     }
 
-    pub fn paths(
-        &self,
-        from: i64,
-        to: i64,
-        indirect: bool,
-        limit: usize,
-        avoid: &[i64],
-        access: Access,
-    ) -> Result<Option<Routes>> {
-        if self.kind_of(from)? != Some(Kind::Function) {
+    pub fn paths(&self, from: i64, to: i64, options: PathOptions) -> Result<Option<Routes>> {
+        let PathOptions {
+            indirect,
+            limit,
+            avoid,
+            via,
+            access,
+        } = options;
+        if via.len() > 8 {
             return Ok(None);
+        }
+        for id in std::iter::once(from).chain(via.iter().copied()) {
+            if self.kind_of(id)? != Some(Kind::Function) {
+                return Ok(None);
+            }
         }
         let mut next = HashMap::new();
         let users = match self.kind_of(to)? {
@@ -175,11 +218,13 @@ impl Query<'_> {
             remaining: usize::MAX,
             users,
         };
-        let avoid = avoid.iter().copied().collect();
+        let avoid = avoid.into_iter().collect();
         let mut routes = Vec::new();
-        if let Some(first) = search.shortest(Step::direct(to), from, &avoid, &HashSet::new())? {
+        if let Some(first) =
+            search.shortest(Step::direct(to), from, &avoid, &HashSet::new(), &via)?
+        {
             search.remaining = 500_000;
-            for mut chain in search.alternatives(first, limit.clamp(1, 5), &avoid)? {
+            for mut chain in search.alternatives(first, limit.clamp(1, 5), &avoid, &via)? {
                 chain.reverse();
                 let mut path = Vec::with_capacity(chain.len());
                 for (i, step) in chain.iter().enumerate() {

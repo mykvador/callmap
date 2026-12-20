@@ -6,7 +6,7 @@ use clap::{Args, Subcommand};
 use serde::Serialize;
 
 use crate::model::Kind;
-use crate::query::{Access, Query};
+use crate::query::{Access, PathOptions, Query};
 use crate::{compdb, db, search::Names};
 
 mod output;
@@ -65,6 +65,8 @@ pub enum Request {
         limit: u8,
         #[arg(long, help = "Omit a function from the search (repeatable)")]
         avoid: Vec<String>,
+        #[arg(long, help = "Visit a function along the way (up to 8 in order)")]
+        via: Vec<String>,
     },
     #[command(about = "List users of a function, field or global and their callers")]
     Impact {
@@ -150,21 +152,35 @@ impl Request {
                 access,
                 limit,
                 avoid,
+                via,
                 ..
             } => {
                 let function = |s: &str| q.select(s, &[Kind::Function]).map(|s| s.id);
-                let omitted = avoid
-                    .iter()
-                    .map(|s| function(s))
-                    .collect::<Result<Vec<_>, _>>()?;
+                if via.len() > 8 {
+                    return Err("use up to 8 intermediate functions".into());
+                }
+                let functions = |items: &[String]| {
+                    items
+                        .iter()
+                        .map(|s| function(s))
+                        .collect::<Result<Vec<_>, _>>()
+                };
+                let required = functions(via)?;
+                let omitted = functions(avoid)?;
+                if required.iter().any(|id| omitted.contains(id)) {
+                    return Err("a required function cannot also be excluded".into());
+                }
                 let routes = q
                     .paths(
                         function(from)?,
                         target(to, *access)?,
-                        *indirect,
-                        *limit as usize,
-                        &omitted,
-                        *access,
+                        PathOptions {
+                            indirect: *indirect,
+                            limit: *limit as usize,
+                            avoid: omitted,
+                            via: required,
+                            access: *access,
+                        },
                     )?
                     .ok_or("invalid endpoints")?;
                 input.print(out, &routes, output::routes)?;

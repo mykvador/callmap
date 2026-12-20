@@ -30,6 +30,13 @@ test("path bookmarks distinguish filters and alternatives but keep the selected 
   assert.notEqual(trace.key, describe(route, "#/path/3/7/1?route=1").key);
 });
 
+test("bookmarks keep the required route and describe its stops", () => {
+  const stop = { sym: { id: 9, name: "invoke", kind: "function" } };
+  const trace = describe([route[0], stop, route[1]], "#/path/3/7/1?via=9&step=1");
+  assert.match(trace.detail, /via invoke/);
+  assert.notEqual(trace.key, describe(route, "#/path/3/7/1").key);
+});
+
 test("a report keeps table indexes, uncertainty and assignment evidence", () => {
   assert.equal(binding(route[0]), "dispatch[0].fire");
   assert.equal(binding({ ...route[0], via: table }), "dispatch[0]");

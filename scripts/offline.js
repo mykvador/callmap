@@ -53,7 +53,15 @@ export async function get(path) {
       access +
       "&limit=5";
     const skip = new Set((q.get("avoid") || "").split(",").map(Number));
-    const routes = (snapshot[key]?.routes || []).filter((path) => path.every((hop) => !skip.has(hop.sym.id)));
+    const via = (q.get("via") || "").split(",").filter(Boolean).map(Number);
+    const routes = (snapshot[key]?.routes || []).filter((path) => {
+      let next = 0;
+      for (const hop of path) {
+        if (skip.has(hop.sym.id)) return false;
+        if (hop.sym.id === via[next]) next++;
+      }
+      return next === via.length;
+    });
     return endpoint === "path" ? routes[0] || [] : { routes, limited: false };
   }
   if (endpoint === "sites") {

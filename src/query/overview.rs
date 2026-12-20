@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use rusqlite::{OptionalExtension, params};
 use serde::Serialize;
 
-use super::{Access, Hop, Query, calls::Walk};
+use super::{Access, Hop, PathOptions, Query, calls::Walk};
 use crate::db::Result;
 use crate::model::{EdgeKind, Kind, flag, role};
 
@@ -161,7 +161,15 @@ impl Query<'_> {
             (callback, Access::Any, true),
         ] {
             let Some(dst) = target else { continue };
-            if let Some(mut routes) = self.paths(root, dst, pointers, 1, &[], access)? {
+            if let Some(mut routes) = self.paths(
+                root,
+                dst,
+                PathOptions {
+                    indirect: pointers,
+                    access,
+                    ..Default::default()
+                },
+            )? {
                 if let Some(path) = routes.routes.pop() {
                     if !pointers || path.iter().any(|hop| hop.via.is_some()) {
                         examples.push(path);

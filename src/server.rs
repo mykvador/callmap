@@ -12,7 +12,7 @@ use tiny_http::{Header, Method, Request, Response, Server};
 
 use crate::db;
 use crate::model::{Kind, role};
-use crate::query::{Access, Query, read_source, relative};
+use crate::query::{Access, PathOptions, Query, read_source, relative};
 use crate::search::Names;
 use clap::ValueEnum;
 
@@ -226,21 +226,29 @@ fn api(
             let (Some(from), Some(to)) = (id("from"), id("to")) else {
                 return Ok(None);
             };
-            let avoid: Vec<i64> = q
-                .get("avoid")
-                .into_iter()
-                .flat_map(|s| s.split(','))
-                .filter_map(|s| s.parse().ok())
-                .take(64)
-                .collect();
+            let ids = |name: &str, limit| {
+                q.get(name)
+                    .into_iter()
+                    .flat_map(|s| s.split(','))
+                    .filter(|s| !s.is_empty())
+                    .take(limit)
+                    .map(|s| s.parse::<i64>().ok())
+                    .collect::<Option<Vec<_>>>()
+            };
+            let (Some(avoid), Some(via)) = (ids("avoid", 64), ids("via", 9)) else {
+                return Ok(None);
+            };
             query
                 .paths(
                     from,
                     to,
-                    id("indirect") == Some(1),
-                    id("limit").unwrap_or(3).clamp(1, 5) as usize,
-                    &avoid,
-                    access,
+                    PathOptions {
+                        indirect: id("indirect") == Some(1),
+                        limit: id("limit").unwrap_or(3).clamp(1, 5) as usize,
+                        avoid,
+                        via,
+                        access,
+                    },
                 )
                 .map_err(|e| e.to_string())?
                 .map(|v| to_json(&v))

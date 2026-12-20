@@ -757,6 +757,14 @@ void right_copy(void) { send(blue); }
     let paths = routes("many");
     assert_eq!(paths[0][0]["line"], 10);
     assert_eq!(paths[0][1]["evidence"][0]["line"], 10);
+    let by_ferry = query(&[
+        "path", "relay", "blue", "--via", "ferry", "--via", "forward",
+    ]);
+    assert!(by_ferry["routes"].as_array().unwrap().is_empty());
+    let by_second = query(&[
+        "path", "relay", "blue", "--via", "second", "--via", "forward",
+    ]);
+    assert_eq!(by_second["routes"][0][1]["sym"]["name"], "second");
     let paths = routes("relay");
     assert_eq!(paths.len(), 1);
     assert_eq!(paths[0][1]["sym"]["name"], "second");
@@ -829,5 +837,59 @@ fn refresh_reuses_commands_and_invalidates_on_flags_and_file_changes() {
     assert_eq!(refresh(0)["units"], 1);
     db("-DON", true);
     assert_eq!(refresh(2)["units"], 2);
+    let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn ordered_stops_restrict_every_alternative_even_for_field_updates() {
+    let root = copy_fixture("devices", "ordered-stops");
+    std::fs::write(
+        root.join("routes.c"),
+        r#"struct stats { int count; };
+void record(struct stats *s) { s->count++; }
+void left_route(struct stats *s) { record(s); }
+void right_route(struct stats *s) { record(s); }
+void middle(struct stats *s) { left_route(s); right_route(s); }
+void enter(struct stats *s) { record(s); middle(s); }
+"#,
+    )
+    .unwrap();
+    index(&root);
+    let routes = |args: &[&str]| {
+        let res = Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .args([
+                "path",
+                "enter",
+                "stats.count",
+                "--access",
+                "update",
+                "--limit",
+                "5",
+                "--json",
+            ])
+            .args(args)
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(
+            res.status.success(),
+            "{}",
+            String::from_utf8_lossy(&res.stderr)
+        );
+        let data: serde_json::Value = serde_json::from_slice(&res.stdout).unwrap();
+        data["routes"].as_array().unwrap().clone()
+    };
+    assert_eq!(routes(&[])[0].as_array().unwrap().len(), 3);
+    let via = routes(&["--via", "middle", "--via", "record"]);
+    assert_eq!(via.len(), 2);
+    for path in &via {
+        assert_eq!(path[1]["sym"]["name"], "middle");
+        assert_eq!(path[3]["sym"]["name"], "record");
+        assert_eq!(path[3]["access"], 24);
+    }
+    assert!(routes(&["--via", "record", "--via", "middle"]).is_empty());
+    let skip = routes(&["--via", "middle", "--avoid", "left_route"]);
+    assert_eq!(skip.len(), 1);
+    assert_eq!(skip[0][2]["sym"]["name"], "right_route");
     let _ = std::fs::remove_dir_all(root);
 }

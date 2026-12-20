@@ -193,9 +193,10 @@ export const routes = (
   pointers: boolean,
   avoid: number[],
   access: string,
+  via: number[],
 ): Promise<{ routes: Hop[][]; limited: boolean }> =>
   get(
-    `paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=5&access=${access}&avoid=${avoid.join(",")}`,
+    `paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=5&access=${access}&avoid=${avoid.join(",")}&via=${via.join(",")}`,
   );
 export const impact = (
   id: number,

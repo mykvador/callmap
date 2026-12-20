@@ -27,6 +27,13 @@ export function describe(path: Hop[], hash: string): Trace {
   const distance = path.length - 1;
   const notes = [distance + (distance === 1 ? " step" : " steps")];
   if (path.some((hop) => hop.via)) notes.push("possible");
+  if (options.has("via")) {
+    const stops = options
+      .get("via")!
+      .split(",")
+      .map((id) => path.find((hop) => hop.sym.id === Number(id))?.sym.name);
+    notes.push("via " + stops.filter(Boolean).join(" → "));
+  }
   if (options.has("access")) notes.push(options.get("access")!);
   if (options.has("route")) notes.push("path " + (Number(options.get("route")) + 1));
   if (first.path) notes.push(first.path);

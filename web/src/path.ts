@@ -1,5 +1,6 @@
 import * as api from "./api.ts";
 import { h } from "./dom.ts";
+import { readIds, waypoints } from "./waypoints.ts";
 import { search } from "./search.ts";
 import { accessFilter } from "./access.ts";
 import { access, label } from "./names.ts";
@@ -23,14 +24,7 @@ export function pathView(
   const ids = [from, to];
   const mode = accessFilter();
   const query = new URLSearchParams(location.hash.split("?")[1]);
-  const skipped = [
-    ...new Set(
-      (query.get("skip") || "")
-        .split(",")
-        .map(Number)
-        .filter((id) => Number.isSafeInteger(id) && id > 0),
-    ),
-  ].slice(0, 64);
+  const skipped = readIds(query.get("skip"), 64);
   const exclusions = h("div", { class: "exclusions" });
   let version = 0;
   const reset = () => {
@@ -38,6 +32,7 @@ export function pathView(
     result.replaceChildren();
     run.disabled = !ids.every(Boolean);
   };
+  const stops = waypoints(query, reset);
   const fields = ["From", "To"].map((name, i) => {
     const input = h("input", {
       type: "search",
@@ -106,27 +101,51 @@ export function pathView(
     [a.where.textContent, b.where.textContent] = [b.where.textContent, a.where.textContent];
     [a.where.title, b.where.title] = [b.where.title, a.where.title];
     ids.reverse();
+    stops.reverse();
     reset();
   };
-  const view = h(
+  const title = h("span");
+  const action = h("b", null, "Edit");
+  const settings = h(
+    "button",
+    {
+      class: "path-toggle",
+      "aria-expanded": "false",
+      "aria-controls": "path-form",
+      "aria-label": "Edit path",
+    },
+    title,
+    action,
+  );
+  const expand = (show: boolean) => {
+    settings.setAttribute("aria-expanded", String(show));
+    action.textContent = show ? "Done" : "Edit";
+  };
+  settings.onclick = () => expand(settings.getAttribute("aria-expanded") !== "true");
+  const form = h(
     "div",
-    { class: "finder" },
+    { id: "path-form" },
     h("div", { class: "eyebrow" }, "Call graph"),
     h("h1", null, "Find a path"),
     h("div", { class: "endpoints" }, fields[0].node, swap, fields[1].node),
+    stops.tags,
+    stops.editor,
     h(
       "div",
       { class: "options" },
       h("label", null, possible, "Include possible pointer calls"),
       mode.select,
+      stops.add,
       run,
     ),
     exclusions,
-    result,
   );
+  const view = h("div", { class: "finder" }, settings, form, result);
   possible.onchange = mode.select.onchange = reset;
   const navigate = (ignored: number[]) => {
+    if (!stops.ready()) return;
     const params = [];
+    if (stops.ids.length) params.push("via=" + stops.ids.join(","));
     if (ignored.length) params.push("skip=" + ignored.join(","));
     if (mode.value !== "any") params.push("access=" + mode.value);
     const suffix = params.length ? "?" + params.join("&") : "";
@@ -134,7 +153,7 @@ export function pathView(
     if (hash === location.hash) load();
     else location.hash = hash;
   };
-  run.onclick = () => navigate(skipped.filter((id) => !ids.includes(id)));
+  run.onclick = () => navigate(skipped.filter((id) => !ids.includes(id) && !stops.ids.includes(id)));
   const error = () =>
     result.replaceChildren(
       h("p", { class: "warn" }, "Could not load this path. Check the index and choose both endpoints again."),
@@ -144,13 +163,14 @@ export function pathView(
     run.disabled = true;
     try {
       if (from && to) result.replaceChildren(h("p", null, "Following calls…"));
-      await Promise.all(
-        [from, to].map(async (id, i) => {
+      await Promise.all([
+        stops.load(),
+        ...[from, to].map(async (id, i) => {
           if (!id) return;
           const symbol = await api.brief(id);
           if (stamp === version) fields[i].select(symbol);
         }),
-      );
+      ]);
       if (stamp !== version) return;
       if (!from || !to) {
         fields[from ? 1 : 0].input.focus();
@@ -158,7 +178,7 @@ export function pathView(
       }
       run.disabled = false;
       const [response, ignored] = await Promise.all([
-        api.routes(from, to, indirect, skipped, mode.value),
+        api.routes(from, to, indirect, skipped, mode.value, stops.ids),
         Promise.all(skipped.map((id) => api.brief(id).catch(() => null))),
       ]);
       if (stamp !== version || !view.isConnected) return;
@@ -180,15 +200,19 @@ export function pathView(
           h(
             "p",
             null,
-            skipped.length
-              ? "No path with these exclusions."
-              : indirect
-                ? "No path found in the indexed calls."
-                : "No direct path found. Try including possible pointer calls.",
+            stops.ids.length
+              ? "No path through these functions in this order."
+              : skipped.length
+                ? "No path with these exclusions."
+                : indirect
+                  ? "No path found in the indexed calls."
+                  : "No direct path found. Try including possible pointer calls.",
           ),
         );
         return;
       }
+      expand(false);
+      title.textContent = fields.map((field) => field.input.value).join(" → ");
       const show = (active: number) => {
         const tabs = h("div", { class: "route-tabs", "aria-label": "Alternative paths" });
         if (routes.length > 1)
@@ -274,17 +298,19 @@ export function pathView(
               { class: "hop" },
               source,
               hop.access ? h("span", { class: "certainty" }, access(hop.access) || "calls") : null,
-              i > 0 && i < count && skipped.length < 64
-                ? h(
-                    "button",
-                    {
-                      class: "skip",
-                      title: "Find paths avoiding " + sym.name,
-                      onclick: () => navigate([...skipped, sym.id]),
-                    },
-                    "Skip",
-                  )
-                : null,
+              stops.ids.includes(sym.id)
+                ? h("span", { class: "stop-label" }, "Via " + (stops.ids.indexOf(sym.id) + 1))
+                : i > 0 && i < count && skipped.length < 64
+                  ? h(
+                      "button",
+                      {
+                        class: "skip",
+                        title: "Find paths avoiding " + sym.name,
+                        onclick: () => navigate([...skipped, sym.id]),
+                      },
+                      "Skip",
+                    )
+                  : null,
               h(
                 "button",
                 {

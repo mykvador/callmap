@@ -1277,6 +1277,24 @@ button:disabled {cursor:default}
 .endpoint small {display:block;color:var(--ink-2);min-height:20px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .options {justify-content:space-between;flex-wrap:wrap;margin-top:8px}
 .options select {max-width:100%}
+.add-stop {font:500 13px var(--sans);border:1px solid var(--rule-2);border-radius:8px;color:var(--ink-2);padding:8px 12px}
+.add-stop:hover,.add-stop[aria-expanded=true] {color:var(--accent);background:var(--tint);border-color:var(--accent)}
+.stops {display:flex;gap:6px;flex-wrap:wrap}
+.stops:not(:empty) {margin:8px 0 12px}
+.stops button {display:flex;align-items:center;gap:9px;max-width:100%;min-width:0;padding:6px 10px;background:var(--panel);border:1px solid var(--rule-2);border-radius:8px}
+.stops button:hover {border-color:var(--accent)}
+.stops b {font:500 13px var(--mono);text-overflow:ellipsis;white-space:nowrap;overflow:hidden}
+.stops span,.stop-label {font:500 12px var(--mono);color:var(--accent);white-space:nowrap}
+.stop-label {margin:0 5px}
+#via-editor {display:flex;align-items:center;gap:14px;margin:4px 0 12px}
+#via-editor .search {flex:1;min-width:0}
+#via-editor button {font-size:20px;color:var(--ink-2);width:30px;height:36px}
+#via-editor input {padding:0 10px}
+@media (max-width:699px) {
+  #via-editor {gap:6px}
+  #via-editor input {font-size:12px}
+  .stop-label {font-size:10px;margin:0}
+}
 .swap:disabled {visibility:hidden}
 .options label {display:flex;align-items:center;gap:7px;color:var(--ink-2);font-size:13px}
 .options input {accent-color:var(--accent);width:16px;height:16px}
@@ -1387,4 +1405,26 @@ button:disabled {cursor:default}
   .callers .inspect {min-width:40%;max-width:100%}
   .explore {padding-inline:6px}
   .inspect {min-width:0}
+}
+
+.path-toggle {display:none}
+@media (max-width:699px) {
+  .finder:has(.journey .hop) {padding:14px 14px 24px}
+  .finder:has(.journey .hop) .path-toggle {
+    display:flex;align-items:center;justify-content:space-between;gap:14px;width:100%;text-align:left;
+    background:var(--panel);border:1px solid var(--rule-2);border-radius:10px;padding:11px 12px
+  }
+  .path-toggle span {font:500 13px/20px var(--mono);overflow-wrap:anywhere}
+  .path-toggle b {color:var(--accent);font-size:13px;font-weight:500}
+  .finder:has(.journey .hop) .path-toggle[aria-expanded=false] + #path-form {display:none}
+  .finder:has(.journey .hop) #path-form :is(.eyebrow,h1) {display:none}
+  .finder:has(.journey .hop) .journey {margin-top:12px}
+  .journey .route-tabs:not(:empty) {margin:12px 0;flex-wrap:nowrap;overflow-x:auto;overscroll-behavior-x:contain}
+  .journey .route-tabs button {flex:1;min-width:54px;white-space:nowrap;padding:8px 6px}
+  .journey .route-tabs button span {display:none}
+  .journey h2 {gap:8px;flex-wrap:wrap;padding-top:9px;margin:10px 0}
+  .journey li {padding-bottom:10px}
+  .journey .inspect b {font-size:14px}
+  .journey .hop {padding-right:3px}
+  .journey .explore {padding:6px}
 }

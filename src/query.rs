@@ -8,7 +8,7 @@ mod diagnostics;
 mod overview;
 mod selector;
 
-pub use calls::{Access, Hop, Impact, Routes};
+pub use calls::{Access, Hop, Impact, PathOptions, Routes};
 pub use diagnostics::Report;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -1052,7 +1052,14 @@ void stores_and_calls(void){callback(a); a();}
             1
         );
         let paths = q
-            .paths(id("branch"), id("leaf"), false, 5, &[], Access::Any)
+            .paths(
+                id("branch"),
+                id("leaf"),
+                PathOptions {
+                    limit: 5,
+                    ..Default::default()
+                },
+            )
             .unwrap()
             .unwrap();
         let names: Vec<_> = paths
@@ -1072,17 +1079,26 @@ void stores_and_calls(void){callback(a); a();}
             .paths(
                 id("branch"),
                 id("leaf"),
-                false,
-                5,
-                &[id("middle")],
-                Access::Any,
+                PathOptions {
+                    limit: 5,
+                    avoid: vec![id("middle")],
+                    ..Default::default()
+                },
             )
             .unwrap()
             .unwrap();
         assert_eq!(paths.routes.len(), 1);
         assert_eq!(paths.routes[0][1].sym.name, "other");
         let paths = q
-            .paths(id("tie"), id("a"), true, 3, &[], Access::Any)
+            .paths(
+                id("tie"),
+                id("a"),
+                PathOptions {
+                    indirect: true,
+                    limit: 3,
+                    ..Default::default()
+                },
+            )
             .unwrap()
             .unwrap();
         assert_eq!(paths.routes.len(), 2);

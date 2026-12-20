@@ -14,7 +14,7 @@ use crate::db::Result;
 use crate::model::{EdgeKind, Kind};
 pub use access::Access;
 pub use impact::Impact;
-pub use paths::Routes;
+pub use paths::{PathOptions, Routes};
 
 #[derive(Serialize)]
 pub struct Assignment {

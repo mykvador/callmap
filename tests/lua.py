@@ -43,7 +43,7 @@ def build_tracer(root, traced):
     source = parser.read_bytes()
     start = b"  LexState lexstate;\n  FuncState funcstate;"
     assert source.count(start) == 1
-    probe = b"  { extern void trace_parser(void); trace_parser(); }"
+    probe = b"  { extern void trace_stack(void); trace_stack(); }"
     parser.write_bytes(source.replace(start, probe + start))
     run(traced, "cmake", "-B", "build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug")
     run(traced, "cmake", "--build", "build")
@@ -62,7 +62,8 @@ def stack(build, program):
         assert result.stdout.strip() == b"15"
     frames = []
     for row in reversed(result.stderr.decode("ascii").splitlines()):
-        name, file, line = row.split("\t")
+        tag, name, file, line = row.split("\t")
+        assert tag == "frame"
         frames.append({"name": name, "file": file, "line": int(line)})
     assert frames[0]["name"] == "main" and frames[-1]["name"] == "luaY_parser", frames
     return frames

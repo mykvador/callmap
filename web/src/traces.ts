@@ -20,6 +20,7 @@ export function describe(path: Hop[], hash: string): Trace {
   const [route, params] = hash.split("?");
   const options = new URLSearchParams(params);
   options.delete("step");
+  options.delete("proof");
   if (!Number(options.get("route"))) options.delete("route");
   options.sort();
   const first = path[0].sym;

@@ -6,6 +6,7 @@ import { accessFilter } from "./access.ts";
 import { access, label } from "./names.ts";
 
 import { tool } from "./icons.ts";
+import { playback, type Frame } from "./playback.ts";
 import { binding, describe, report, type Traces } from "./traces.ts";
 import { download } from "./flow-export.ts";
 
@@ -14,9 +15,10 @@ export function pathView(
   to: number,
   indirect: boolean,
   traces: Traces,
+  player: HTMLElement,
   saved: () => void,
   go: (id: number) => void,
-  open: (hop: api.Hop, focus?: number) => Promise<void>,
+  open: (hop: api.Hop, focus?: number, reveal?: boolean) => Promise<void>,
 ) {
   const result = h("section", { class: "journey", "aria-live": "polite" });
   const run = h("button", { class: "primary" }, "Trace path");
@@ -29,6 +31,7 @@ export function pathView(
   let version = 0;
   const reset = () => {
     version++;
+    player.replaceChildren();
     result.replaceChildren();
     run.disabled = !ids.every(Boolean);
   };
@@ -154,10 +157,12 @@ export function pathView(
     else location.hash = hash;
   };
   run.onclick = () => navigate(skipped.filter((id) => !ids.includes(id) && !stops.ids.includes(id)));
-  const error = () =>
+  const error = () => {
+    player.replaceChildren();
     result.replaceChildren(
       h("p", { class: "warn" }, "Could not load this path. Check the index and choose both endpoints again."),
     );
+  };
   async function load() {
     const stamp = ++version;
     run.disabled = true;
@@ -224,6 +229,7 @@ export function pathView(
                   "aria-pressed": String(index === active),
                   onclick: () => {
                     query.delete("step");
+                    query.delete("proof");
                     query.set("route", String(index));
                     history.replaceState(history.state, "", location.hash.split("?")[0] + "?" + query);
                     show(index);
@@ -267,7 +273,9 @@ export function pathView(
           );
         });
         summary.append(h("span", { class: "path-tools" }, mark, saveReport));
-        function remember(index: number) {
+        function remember(index: number, proof?: number) {
+          if (proof) query.set("proof", String(proof));
+          else query.delete("proof");
           if (index > 0) query.set("step", String(index));
           else query.delete("step");
           const hash = location.hash.split("?")[0] + (query.size ? "?" + query : "");
@@ -275,6 +283,7 @@ export function pathView(
           traces.visit(trace());
         }
         const steps = h("ol");
+        const frames: Frame[] = [];
         const nodes = hops.map((hop, i) => {
           const sym = hop.sym;
           const source = h(
@@ -283,12 +292,14 @@ export function pathView(
             h("b", null, label(sym, true)),
             h("small", null, hop.path ? hop.path + ":" + (hop.line ?? sym.line) : "External"),
           );
-          source.onclick = () => {
-            remember(i);
-            for (const b of nodes) b.setAttribute("aria-current", String(source === b));
-            open(hop, hop.via?.id ?? hops[i + 1]?.sym.id).catch(error);
-          };
           source.disabled = hop.file == null;
+          if (!source.disabled)
+            frames.push({
+              button: source,
+              step: i,
+              title: label(sym, true),
+              open: (reveal) => open(hop, hop.via?.id ?? hops[i + 1]?.sym.id, reveal),
+            });
           const step = h(
             "li",
             { class: hop.via ? "uncertain" : "", style: "--delay:" + Math.min(500, i * 65) + "ms" },
@@ -317,7 +328,7 @@ export function pathView(
                   class: "explore",
                   title: "Explore " + sym.name,
                   onclick: () => {
-                    remember(i);
+                    if (Number(query.get("step")) !== i) remember(i);
                     go(sym.id);
                   },
                 },
@@ -336,20 +347,28 @@ export function pathView(
                       ? "Bound to a constant table at this call site."
                       : "The index found this assignment chain. The actual target depends on runtime state.",
                   ),
-                  (hop.evidence ?? []).map((e) =>
-                    h(
+                  (hop.evidence ?? []).map((e, index) => {
+                    const title = label(e.slot, true) + " ← " + label(e.value, true);
+                    const button = h(
                       "button",
-                      {
-                        onclick: () => {
-                          open({ sym: e.value, via: null, file: e.file, line: e.line, path: e.path }).catch(
-                            error,
-                          );
-                        },
-                      },
-                      h("b", null, label(e.slot, true) + " ← " + label(e.value, true)),
+                      null,
+                      h("b", null, title),
                       h("span", null, e.path + ":" + e.line),
-                    ),
-                  ),
+                    );
+                    frames.push({
+                      button,
+                      step: i,
+                      proof: index + 1,
+                      title,
+                      open: (reveal) =>
+                        open(
+                          { sym: e.value, via: null, file: e.file, line: e.line, path: e.path },
+                          e.value.id,
+                          reveal,
+                        ),
+                    });
+                    return button;
+                  }),
                 )
               : null,
           );
@@ -360,11 +379,23 @@ export function pathView(
         if (limited)
           result.append(h("p", { class: "warn" }, "Search limit reached. There may be more alternatives."));
         const step = Number(query.get("step"));
-        const current = nodes[step] ?? nodes[0];
+        const proof = Number(query.get("proof"));
+        let index = frames.findIndex((f) => f.step === step && (f.proof ?? 0) === proof);
+        if (index < 0) index = frames.findIndex((f) => f.step === step);
         traces.visit(trace());
-        if (!matchMedia("(max-width: 699px)").matches) current.click();
-        else current.setAttribute("aria-current", "true");
-        if (step > 0) current.scrollIntoView({ block: "nearest" });
+        playback(
+          player,
+          frames,
+          index,
+          (frame) => {
+            remember(frame.step, frame.proof);
+            nodes.forEach((node, i) => node.setAttribute("aria-current", String(i === frame.step)));
+            for (const item of frames) {
+              if (item.proof) item.button.setAttribute("aria-current", String(item === frame));
+            }
+          },
+          error,
+        );
       };
       const requested = Number(query.get("route"));
       show(Number.isInteger(requested) && requested >= 0 && requested < routes.length ? requested : 0);

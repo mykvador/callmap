@@ -187,3 +187,45 @@
   .resume-path span { display: none }
   .journey h2 { flex-wrap: wrap; gap: 6px }
 }
+
+#playback:empty, .code:has(.lines[hidden]) #playback { display: none }
+.playback {
+  --track: var(--accent);
+  display: flex;
+  align-items: center;
+  padding: 5px 10px 6px;
+  position: relative;
+  background: var(--wash);
+  border-bottom: 1px solid var(--rule);
+}
+.playback::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--track);
+  transform: scaleX(var(--progress));
+  transform-origin: left;
+}
+.playback.proof { --track: var(--k-type) }
+.playback .tool { padding: 0 7px }
+.playback .tool:disabled { opacity: .35; background: none }
+.playback .frame-play { color: var(--accent); background: var(--tint) }
+.playback.playing .frame-play { background: var(--accent); color: var(--contrast) }
+.frame-play svg { fill: currentColor }
+.frame-play[aria-label="Replay path"] svg { fill: none }
+.frame-number { margin: 0 12px 0 8px; font: 12px var(--mono); color: var(--ink-2); white-space: nowrap }
+.frame-title { font: 500 13px var(--mono); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--track) }
+.via button[aria-current=true] { border-color: var(--k-type); color: var(--k-type) }
+.journey li:has(.inspect[aria-current=true]) > .step {
+  background: var(--accent);
+  color: var(--contrast);
+  box-shadow: 0 0 0 4px var(--tint);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not(.still) .playback::after { transition: transform .28s ease-out }
+  :root:not(.still) .journey .step { transition: background-color .2s, box-shadow .2s }
+}
+@media (max-width: 699px) {
+  .playback .tool { min-width: 36px; min-height: 36px }
+}

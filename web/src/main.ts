@@ -35,6 +35,7 @@ const ui = {
   split: $("split"),
   path: $("path") as HTMLButtonElement,
   stale: $("stale"),
+  playback: $("playback"),
   sites: $("sites"),
   lines: $("lines"),
   files: $("files"),
@@ -214,6 +215,7 @@ function hashSymbol() {
 
 function route() {
   leaveMap();
+  ui.playback.replaceChildren();
   if (hashSymbol() == null) ui.panes.classList.remove("wide");
   ui.panes.dataset.show = "map";
   syncTabs();
@@ -265,12 +267,15 @@ function route() {
         Number(path[2]),
         path[3] === "1",
         traces,
+        ui.playback,
         syncBookmarks,
         go,
-        async (hop, focus) => {
+        async (hop, focus, reveal) => {
           if (state.epoch !== epoch || hop.file == null) return;
           await openFile(hop.file, hop.line ?? 0, focus ?? hop.sym.id);
-          showSource("code");
+          if (state.epoch !== epoch) return;
+          if (reveal) showSource("code");
+          else showPane("code");
         },
       ),
     );
@@ -798,6 +803,22 @@ document.addEventListener("keydown", (event) => {
     !(event.target instanceof HTMLInputElement)
   ) {
     toggleBookmark();
+  }
+  if (
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    menu.hidden &&
+    !(event.target instanceof HTMLInputElement || event.target instanceof HTMLSelectElement) &&
+    (event.key === "j" || event.key === "k")
+  ) {
+    const button = ui.playback.querySelector<HTMLButtonElement>(
+      event.key === "j" ? ".frame-next" : ".frame-prev",
+    );
+    if (button && !button.disabled) {
+      event.preventDefault();
+      button.click();
+    }
   }
   if (event.key === "Escape" && ui.panes.classList.contains("wide")) {
     ui.panes.classList.remove("wide");

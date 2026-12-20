@@ -196,10 +196,16 @@ impl File {
 
     pub fn path(self) -> String {
         let real = unsafe { take(clang_File_tryGetRealPathName(self.0)) };
-        if !real.is_empty() {
-            return real;
+        let name = if real.is_empty() {
+            unsafe { take(clang_getFileName(self.0)) }
+        } else {
+            real
+        };
+        #[cfg(windows)]
+        if let Ok(path) = crate::compdb::canonical(Path::new(&name)) {
+            return path.to_string_lossy().into_owned();
         }
-        unsafe { take(clang_getFileName(self.0)) }
+        name
     }
 
     pub fn key(self) -> usize {

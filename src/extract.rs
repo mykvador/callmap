@@ -513,6 +513,15 @@ impl Extractor<'_> {
         id
     }
 
+    fn local_spelling(&self, declaration: Cursor, id: u32) -> String {
+        let symbol = &self.symbols[id as usize];
+        if symbol.kind == Kind::Param {
+            declaration.spelling()
+        } else {
+            symbol.name.clone()
+        }
+    }
+
     fn declare(&mut self, c: Cursor, container: u32) -> u32 {
         let id = self.symbol(c);
         if id != NONE {
@@ -522,7 +531,7 @@ impl Extractor<'_> {
                 } else {
                     role::DECL
                 };
-                let name = self.symbols[id as usize].name.clone();
+                let name = self.local_spelling(c, id);
                 if !name.is_empty() {
                     self.occur(loc, &name, id, r, container);
                 }
@@ -857,7 +866,7 @@ impl Extractor<'_> {
             return;
         }
         let kind = self.symbols[id as usize].kind;
-        let name = self.symbols[id as usize].name.clone();
+        let name = self.local_spelling(r, id);
         let calling = ctx.role & role::CALL != 0;
         match kind {
             Kind::Function if calling => self.occur(loc, &name, id, role::CALL, ctx.container),

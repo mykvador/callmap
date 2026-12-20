@@ -62,6 +62,32 @@ const CALL_VIA: u8 = 2;
 const HOLDS: u8 = 3;
 
 #[test]
+fn parameter_spelling_follows_the_local_declaration() {
+    let root = copy_fixture("devices", "param-spelling");
+    std::fs::write(
+        root.join("params.c"),
+        "int different_names(int A);\nint different_names(int actual) { return actual; }\n",
+    )
+    .unwrap();
+    index(&root);
+    let conn = Connection::open(root.join(".callmap/index.db")).unwrap();
+    let uses = conn
+        .prepare(
+            "SELECT o.len, o.role & 512 FROM occurrences o
+             JOIN symbols s ON o.symbol = s.id JOIN symbols p ON p.id = s.parent
+             WHERE p.name = 'different_names' AND s.kind = 10 ORDER BY o.start",
+        )
+        .unwrap()
+        .query_map([], |row| Ok((row.get::<_, i32>(0)?, row.get::<_, i32>(1)?)))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(uses, [(1, 0), (6, 0), (6, 0)]);
+    drop(conn);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn resolves_calls_through_pointers() {
     let root = copy_fixture("devices", "pointers");
     index(&root);

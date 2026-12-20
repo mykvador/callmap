@@ -10,6 +10,8 @@ pub struct Preamble {
     file: PathBuf,
     args: Vec<String>,
     prefix: Vec<u8>,
+    #[cfg(windows)]
+    _cleanup: std::fs::File,
     header: NamedTempFile,
 }
 
@@ -43,7 +45,22 @@ impl Preamble {
         let rc = unsafe {
             clang_saveTranslationUnit(unit.0, path.as_ptr(), clang_defaultSaveOptions(unit.0))
         };
-        (rc == CXSaveError_None).then(|| Self {
+        if rc != CXSaveError_None {
+            return None;
+        }
+        #[cfg(windows)]
+        let cleanup = {
+            use std::os::windows::fs::OpenOptionsExt;
+            const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+            std::fs::File::options()
+                .read(true)
+                .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
+                .open(header.path())
+                .ok()?
+        };
+        Some(Self {
+            #[cfg(windows)]
+            _cleanup: cleanup,
             file: file.to_path_buf(),
             args: args.to_vec(),
             prefix,

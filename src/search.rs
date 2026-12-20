@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
 
 use rusqlite::Connection;
@@ -33,6 +33,15 @@ pub struct Hit<'a> {
 
 pub struct Names {
     entries: Vec<Entry>,
+    masks: Vec<u64>,
+    positions: HashMap<i64, usize>,
+}
+
+fn letter_mask(lower: &str) -> u64 {
+    lower
+        .bytes()
+        .filter(|&c| c != b'_')
+        .fold(0, |bits, c| bits | (1u64 << (c & 63)))
 }
 
 impl Names {
@@ -72,15 +81,40 @@ impl Names {
                 external: flags & flag::EXTERNAL != 0,
             })
         })?;
-        Ok(Names {
-            entries: rows.collect::<Result<_>>()?,
-        })
+        Ok(Self::new(rows.collect::<Result<_>>()?))
+    }
+
+    fn new(entries: Vec<Entry>) -> Self {
+        Self {
+            masks: entries
+                .iter()
+                .map(|entry| letter_mask(&entry.lower))
+                .collect(),
+            positions: entries
+                .iter()
+                .enumerate()
+                .map(|(i, entry)| (entry.id, i))
+                .collect(),
+            entries,
+        }
     }
 
     pub fn replace(&mut self, changed: Vec<i64>, next: Names) {
-        let ids: HashSet<_> = changed.into_iter().collect();
-        self.entries.retain(|e| !ids.contains(&e.id));
-        self.entries.extend(next.entries);
+        for id in changed {
+            let Some(i) = self.positions.remove(&id) else {
+                continue;
+            };
+            self.entries.swap_remove(i);
+            self.masks.swap_remove(i);
+            if let Some(moved) = self.entries.get(i) {
+                self.positions.insert(moved.id, i);
+            }
+        }
+        for (entry, mask) in next.entries.into_iter().zip(next.masks) {
+            self.positions.insert(entry.id, self.entries.len());
+            self.entries.push(entry);
+            self.masks.push(mask);
+        }
     }
 
     pub fn search(&self, query: &str, limit: usize, kinds: &[Kind]) -> Vec<Hit<'_>> {
@@ -95,8 +129,13 @@ impl Names {
         };
         let lower = needle.to_lowercase();
 
+        let required = letter_mask(&lower);
         let mut scored: Vec<(u32, usize)> = Vec::new();
-        for (i, e) in self.entries.iter().enumerate() {
+        for (i, &mask) in self.masks.iter().enumerate() {
+            if mask & required != required {
+                continue;
+            }
+            let e = &self.entries[i];
             if !kinds.is_empty() && !kinds.contains(&e.kind) {
                 continue;
             }
@@ -214,6 +253,47 @@ fn subsequence_gaps(name: &str, query: &str) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mask_keeps_abbreviations_and_word_boundaries() {
+        for (name, query) in [
+            ("read_file_size", "rdfl"),
+            ("device_open", "_dev__op_"),
+            ("GET_data", "g_d"),
+            ("größe", "gö"),
+            ("event_42", "_42"),
+        ] {
+            let lower = name.to_lowercase();
+            let required = letter_mask(query);
+            assert!(score(name, &lower, query, query).is_some());
+            assert_eq!(letter_mask(&lower) & required, required);
+        }
+    }
+
+    #[test]
+    fn replacing_names_keeps_moved_entries_searchable() {
+        let entry = |id, name: &str| Entry {
+            id,
+            name: name.to_owned(),
+            lower: name.to_lowercase(),
+            kind: Kind::Function,
+            parent: None,
+            path: None,
+            line: None,
+            external: false,
+        };
+        let mut names = Names::new(vec![entry(1, "red"), entry(2, "blue"), entry(3, "white")]);
+        names.replace(
+            vec![1, 2, 4],
+            Names::new(vec![entry(2, "green"), entry(4, "gray")]),
+        );
+        assert_eq!(names.search("white", 1, &[])[0].id, 3);
+        assert!(names.search("red", 1, &[]).is_empty());
+        assert!(names.search("blue", 1, &[]).is_empty());
+        names.replace(vec![3, 4], Names::new(Vec::new()));
+        assert_eq!(names.entries.len(), 1);
+        assert_eq!(names.search("green", 1, &[])[0].id, 2);
+    }
 
     #[test]
     fn ranking() {

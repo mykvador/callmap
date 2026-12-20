@@ -57,6 +57,8 @@ def live_edits(binary, root, sample, database=None):
         overview_seconds = time.monotonic() - started
         assert not overview["broken"]
         edits = []
+        revisions = []
+        searches = []
         trials = 5
         for i in range(trials + 1):
             name = f"callmap_live_{i}"
@@ -68,8 +70,10 @@ def live_edits(binary, root, sample, database=None):
                     raise TimeoutError("index revision did not change")
                 time.sleep(0.01)
             revision = get("revision")
+            ready = time.monotonic()
             hits = [row for row in get("search?q=callmap_live_") if row["name"].startswith("callmap_live_")]
-            elapsed = round(time.monotonic() - start, 4)
+            finished = time.monotonic()
+            elapsed = round(finished - start, 4)
             if i == trials:
                 assert not hits
                 break
@@ -77,8 +81,10 @@ def live_edits(binary, root, sample, database=None):
             entry = get("search?q=callmap_from")[0]
             path = get(f"paths?from={entry['id']}&to={hits[0]['id']}")
             assert len(path["routes"][0]) == 2
+            revisions.append(round(ready - start, 4))
+            searches.append(round(finished - ready, 4))
             edits.append(elapsed)
-            print("Live refresh", elapsed, "s", flush=True)
+            print("Live refresh", elapsed, "s, search", searches[-1], "s", flush=True)
         final = sample_sites(root, sample)
         if final != baseline:
             print("Stable original sites", len(set(final) & set(baseline)), "of", len(baseline),
@@ -88,6 +94,8 @@ def live_edits(binary, root, sample, database=None):
             "unchanged_sites": len(baseline),
             "startup_seconds": round(startup, 4),
             "overview_seconds": round(overview_seconds, 4),
+            "edit_to_revision_seconds": revisions,
+            "search_seconds": searches,
             "edit_to_search_seconds": edits,
             "median_edit_to_search_seconds": statistics.median(edits),
             "median_after_first_seconds": statistics.median(edits[1:]),

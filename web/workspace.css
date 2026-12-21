@@ -180,6 +180,17 @@
 
 .path-tools { margin-left: auto; display: flex; gap: 2px }
 .path-tools .tool { padding-inline: 7px }
+.export-path {
+  width: min(430px, 92vw); padding: 24px; border: 1px solid var(--rule-2); border-radius: 14px;
+  background: var(--panel); color: var(--ink); box-shadow: 0 16px 72px #0004; margin: auto;
+}
+.export-path::backdrop { background: #060d17a6 }
+.export-path h2 { font-size: 19px; margin: 0 }
+.export-path p { font: 14px/1.5 var(--sans); margin: 10px 0; color: var(--ink-2) }
+.export-path label { display: flex; align-items: center; gap: 10px; margin-top: 20px; cursor: pointer }
+.export-path input { accent-color: var(--accent); width: 16px; height: 16px }
+.export-path p[role=alert] { color: var(--ink) }
+.export-path > div { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px }
 .save-path[aria-pressed=true], .context .resume-path { color: var(--accent) }
 .save-path[aria-pressed=true] .icon { fill: currentColor }
 .context .resume-path { background: var(--tint); margin-right: 5px }

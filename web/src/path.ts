@@ -12,6 +12,7 @@ import { routeTabs, searchButton } from "./routes.ts";
 import { stackBindings, stackInput } from "./stack.ts";
 import { binding, describe, report, siteCounts, type Traces } from "./traces.ts";
 import { download } from "./flow-export.ts";
+import { exportPath } from "./export-path.ts";
 
 export function pathView(
   from: number,
@@ -367,14 +368,13 @@ export function pathView(
           mark.title = title;
         };
         sync();
+        const name = "callmap-" + [hops[0], hops[count]]
+          .map((h) => h.sym.name.replace(/[^\w-]/g, "_")).join("-");
         const saveReport = tool("download", "Download path as Markdown", () => {
-          const name = [hops[0], hops[count]].map((h) => h.sym.name.replace(/[^\w-]/g, "_")).join("-");
-          download(
-            new Blob([report(hops)], { type: "text/markdown;charset=utf-8" }),
-            "callmap-" + name + ".md",
-          );
+          download(new Blob([report(hops)], { type: "text/markdown;charset=utf-8" }), name + ".md");
         });
-        summary.append(h("span", { class: "path-tools" }, mark, saveReport));
+        const html = tool("code", "Export interactive HTML", () => exportPath(hops, name, summary));
+        summary.append(h("span", { class: "path-tools" }, mark, html, saveReport));
         function remember(index: number, proof?: number) {
           if (proof) query.set("proof", String(proof));
           else query.delete("proof");

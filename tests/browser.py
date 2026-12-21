@@ -27,6 +27,63 @@ def serve(binary, root):
         process.wait()
 
 
+def check_path_export(page, live):
+    export = page.get_by_role("button", name="Export interactive HTML")
+    dialog = page.get_by_role("dialog", name="Export an interactive path")
+    export.click()
+    expect(dialog).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(dialog).not_to_be_visible()
+    for source in (False, True):
+        export.click()
+        excerpts = dialog.get_by_label("Include source excerpts")
+        expect(excerpts).not_to_be_checked()
+        if source:
+            excerpts.check()
+        with page.expect_download() as event:
+            dialog.get_by_role("button", name="Download HTML").click()
+        report = event.value
+        assert report.suggested_filename == "callmap-main-on_event.html"
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "path.html"
+            report.save_as(target)
+            text = target.read_text(encoding="utf8")
+            assert ("register_handler(on_event)" in text) == source
+            assert "http://127.0.0.1" not in text and tmp not in text
+            with page.context.browser.new_context(offline=True) as offline:
+                viewer = offline.new_page()
+                errors = []
+                viewer.on("pageerror", lambda e: errors.append(str(e)))
+                viewer.on("request", lambda r: errors.append(r.url) if r.url.startswith("http") else None)
+                viewer.goto(target.as_uri())
+                expect(viewer.locator("#position")).to_have_text("1 / 5")
+                expect(viewer.locator("article:visible h2")).to_have_text("main")
+                expect(viewer.locator("nav a.proof")).to_have_count(2)
+                expect(viewer.locator("pre")).to_have_count(5 if source else 0)
+                viewer.keyboard.press("j")
+                expect(viewer.locator("article:visible h2")).to_have_text("dispatch")
+                viewer.locator("nav .proof").last.click()
+                expect(viewer.locator("#position")).to_have_text("4 / 5")
+                if source:
+                    expect(viewer.locator(".at:visible")).to_contain_text("register_handler(on_event)")
+                    if live:
+                        expect(viewer.locator("pre:visible")).to_contain_text("<b data-test>sample</b>")
+                        expect(viewer.locator("[data-test]")).to_have_count(0)
+                viewer.reload()
+                expect(viewer.locator("#position")).to_have_text("4 / 5")
+                viewer.get_by_role("button", name="Next").click()
+                expect(viewer.locator("article:visible h2")).to_have_text("on_event")
+                viewer.get_by_role("button", name="Replay").click()
+                expect(viewer.locator("#position")).to_have_text("1 / 5")
+                viewer.keyboard.press("Escape")
+                expect(viewer.get_by_role("button", name="Play")).to_be_visible()
+                viewer.set_viewport_size({"width": 375, "height": 812})
+                assert viewer.evaluate("document.documentElement.scrollWidth <= innerWidth")
+                viewer.emulate_media(media="print")
+                expect(viewer.locator("article:visible")).to_have_count(5)
+                assert not errors, errors
+
+
 def choose(page, target, name):
     page.locator("#" + target).fill(name)
     expect(page.locator("#" + target + "-hit-0")).to_be_visible()
@@ -80,6 +137,7 @@ def check_routes(page, url):
         page.get_by_title("Download path as Markdown").click()
     report = event.value.path().read_text(encoding="utf8")
     assert "may call" in report and "on_event" in report and "handler" in report
+    check_path_export(page, url.startswith("http"))
     page.locator(".journey .explore").nth(1).click()
     expect(page.locator(".vertex.root .node-name")).to_have_text("dispatch")
     expect(page.locator(".playback")).to_have_count(0)
@@ -375,6 +433,8 @@ def main():
         root = Path(tmp) / "devices"
         fixture = Path(__file__).resolve().parent / "fixtures/devices"
         shutil.copytree(fixture, root, ignore=shutil.ignore_patterns(".callmap"))
+        main = root / "main.c"
+        main.write_text(main.read_text().replace("dispatch(1);", "dispatch(1); /* <b data-test>sample</b> */"))
         shutil.copyfile(fixture.parent / "sites/sites.c", root / "sites.c")
         (root / "batch.c").write_text(
             "void consume(int n) {}\nvoid batch(void) {\n"

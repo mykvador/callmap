@@ -785,6 +785,7 @@ $("clear").onclick = () => {
   renderTrail();
 };
 document.addEventListener("keydown", (event) => {
+  if (document.querySelector(".export-path[open]")) return;
   if (event.key.toLowerCase() === "k" && (event.ctrlKey || event.metaKey)) {
     event.preventDefault();
     quickActions();

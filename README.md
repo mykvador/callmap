@@ -84,10 +84,22 @@ stay in the tab. A saved path contains symbol IDs and optional line numbers.
 | Move or resize the map | Drag the canvas or a node, scroll to zoom, press **F** to fit |
 | Find text or go to a line | **Ctrl F** or **Ctrl G** with a source file open |
 | Inspect individual calls | Open **Details** and select a count |
-| Export | Download the map as SVG, PNG or DOT, or the route as Markdown |
+| Export | Download the map as SVG, PNG or DOT, or the route as Markdown or interactive HTML |
 
 The menu includes the project overview, file browser, theme and motion
 settings. Browser bookmarks are tied to the current index and browser origin.
+
+## Share a path offline
+
+Choose **Export interactive HTML** beside the bookmark. The downloaded
+file keeps the selected calls and callback assignments, with relative paths
+and line numbers. The recipient can use **Play**, **J** and **K** in a
+browser, or print every step at once.
+
+Source text is off by default. **Include source excerpts** embeds up to six
+lines on each side of every location, with long lines clipped after 512
+characters. Review the HTML before sharing it. Even without excerpts, the
+report contains symbol names and filenames.
 
 ## Give Clang the right flags
 

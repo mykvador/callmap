@@ -44,6 +44,12 @@ def package(binary, deps, headers, output):
         callback = query("path", "main", "on_event", "--indirect")["routes"][0]
         if len(callback[1]["evidence"]) != 2:
             raise RuntimeError("Missing callback assignments")
+        stack = query("path", "main", "on_event", "--via", "dispatch", "--indirect", "--exact")
+        if stack["routes"] != [callback]:
+            raise RuntimeError("Callback stack does not match the indexed route")
+        gap = query("path", "main", "on_event", "--indirect", "--exact")
+        if gap["routes"] or gap["mismatch"]["at"] != 0:
+            raise RuntimeError("Missing stack frame went undetected")
         update = query("path", "main", "device.refs", "--access", "update")["routes"][0]
         if update[1]["sym"]["name"] != "device_open" or update[1]["line"] != 27:
             raise RuntimeError("Missing field update")

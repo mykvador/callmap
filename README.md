@@ -4,13 +4,13 @@ Follow a call through an unfamiliar C project, all the way to a callback
 or the line that changes a struct field. Callmap keeps the route next to
 the source as you explore. It runs locally and stores its index in SQLite.
 
-![Tracing sys_write to do_hd_request and checking the driver's callback registration in Linux 0.11](docs/linux-call-path.gif)
+![Following ksys_write to the ext4 write callback and its assignment in Linux 6.12](docs/linux-call-path.gif)
 
-The recording uses [Linux 0.11](https://cdn.kernel.org/pub/linux/kernel/Historic/old-versions/linux-0.11.tar.gz).
-The last step is a possible call through `blk_dev_struct.request_fn`.
-Open **Why?** to jump to the assignment in `kernel/blk_drv/hd.c`.
-Modern Clang reports errors in this historical tree, including old
-inline assembly. The diagnostics badge stays visible in the recording.
+In [Linux 6.12](https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.tar.xz),
+choose `ksys_write` and `ext4_file_write_iter` and enable **Include possible
+pointer calls**. Callmap finds `vfs_write` and `new_sync_write` in between.
+Open **Why?** to see where ext4 assigns `file_operations.write_iter` in
+`fs/ext4/file.c` at line 932. The actual callback depends on the open file.
 
 ## Try it
 
@@ -151,7 +151,7 @@ such as `'#42'`. IDs are local to an index. For example, in a Linux 6.12
 tree with an index you can run
 
 ```sh
-callmap path vfs_write@fs/read_write.c new_sync_write@fs/read_write.c
+callmap path ksys_write@fs/read_write.c ext4_file_write_iter@fs/ext4/file.c --indirect --limit 1
 callmap impact file.f_pos@include/linux/fs.h --access write --depth 1
 ```
 
@@ -270,6 +270,28 @@ python tests/lua_routes.py target/release/callmap.exe lua-5.4.8.tar.gz --librari
 ```
 
 ## Linux benchmark
+
+A local run of `3b6860d` on Ubuntu 24.04 with Clang 18, three virtual CPUs
+and 5 GiB of memory indexed all 2,822 C translation units in the Linux
+6.12 x86-64 `defconfig` build. The index contains 1,086,677 symbols,
+5,916,610 references and 2,162,711 edges. Clang reported no errors.
+
+| Operation | Wall time |
+| --- | ---: |
+| Initial index | 768.93 s |
+| Check without changes | 0.113 s |
+| CLI edit, median of three | 1.016 s |
+| Watch edit, median of five | 0.646 s |
+| Watch edit after reading the file for two seconds, median of five | 0.638 s |
+
+Watch timings end when a search in the local API sees the change to
+`kernel/fork.c`. The first save without opening the file took 1.069 s.
+Opening a source file starts building its header cache in the background.
+To measure both cases, run `python scripts/kernel.py /path/to/callmap
+/path/to/disposable/linux-6.12 results.json --preview` on a prepared build
+without an existing index.
+
+### Earlier CI runs
 
 On Ubuntu 24.04 with Clang 18, the [Linux 6.12 check](https://github.com/mykvador/callmap/actions/runs/50501128380)
 indexed all 638 C translation units in an expanded x86-64 `tinyconfig`

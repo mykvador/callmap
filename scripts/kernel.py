@@ -205,14 +205,14 @@ def benchmark(binary, root):
 
 def check_write_path(binary, root):
     route = run(binary, root, "path", "ksys_write@fs/read_write.c",
-                "ext4_file_write_iter@fs/ext4/file.c", "--indirect",
-                "--via", "vfs_write@fs/read_write.c", "--via", "new_sync_write@fs/read_write.c")
+                "ext4_file_write_iter@fs/ext4/file.c", "--indirect", "--limit", "1")
     assert route["routes"] and not route["limited"], route
     hops = route["routes"][0]
     names = [h["sym"]["name"] for h in hops]
     assert names == ["ksys_write", "vfs_write", "new_sync_write", "ext4_file_write_iter"], names
     assert hops[2]["via"]["name"] == "write_iter"
-    assert any(e["value"]["name"] == names[-1] for e in hops[2]["evidence"])
+    assert any(e["value"]["name"] == names[-1] and e["path"] == "fs/ext4/file.c"
+               for e in hops[2]["evidence"])
     print("Ext4 path", names, route["wall_seconds"], "s")
     return {"wall_seconds": route["wall_seconds"], "steps": hops}
 

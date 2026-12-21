@@ -1,4 +1,4 @@
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use notify::{EventKind, RecursiveMode, Watcher};
@@ -9,6 +9,26 @@ use crate::{
     search::Names,
     server::{App, Revisions},
 };
+
+pub fn prepare(
+    cache: &Mutex<clang::HeaderCache>,
+    conn: &rusqlite::Connection,
+    file: &str,
+    source: &[u8],
+) {
+    let Ok(mut headers) = cache.try_lock() else {
+        return;
+    };
+    let args = conn.query_row(
+        "SELECT args FROM units WHERE file=?1 GROUP BY file HAVING count(*)=1 AND max(errors)=0",
+        [file],
+        |r| r.get::<_, String>(0),
+    );
+    if let Ok(args) = args {
+        let flags: Vec<_> = args.split('\u{1f}').map(str::to_owned).collect();
+        headers.prepare(std::path::Path::new(file), &flags, source);
+    }
+}
 
 pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
     let (send, recv) = mpsc::sync_channel(1);
@@ -49,21 +69,24 @@ pub fn start(app: &mut App, args: IndexArgs) -> Result<(), String> {
     let revision = Revisions::start();
     app.revision = Some(revision.clone());
     let lib = clang::load()?;
+    let headers = Arc::new(Mutex::new(clang::HeaderCache::new(lib.clone())));
+    app.headers = Some(headers.clone());
     std::thread::spawn(move || {
         let _watcher = watcher;
         clang::attach(&lib);
-        let mut preamble = None;
-        let mut refresh = |saved: Option<&std::path::Path>| -> Result<(), String> {
+        let refresh = |saved: Option<&std::path::Path>| -> Result<(), String> {
+            let mut headers = headers.lock().unwrap();
             if saved.is_none() {
-                preamble = None;
+                headers.clear();
             }
             let edit = saved.map(|file| crate::indexer::Edit {
                 file,
-                preamble: &mut preamble,
+                headers: &mut headers,
             });
             let Some(changes) = index(&args, false, edit)? else {
                 return Ok(());
             };
+            drop(headers);
             let conn = db::open_ro(&db).map_err(|e| e.to_string())?;
             let ids = match changes {
                 Changes::All => None,

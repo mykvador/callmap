@@ -9,7 +9,7 @@ use std::sync::Arc;
 use clang_sys::*;
 
 mod preamble;
-pub use preamble::Preamble;
+pub use preamble::HeaderCache;
 
 pub type Library = Arc<SharedLibrary>;
 

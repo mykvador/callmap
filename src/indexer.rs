@@ -24,7 +24,7 @@ pub struct Options {
 
 pub struct Edit<'a> {
     pub file: &'a Path,
-    pub preamble: &'a mut Option<clang::Preamble>,
+    pub headers: &'a mut clang::HeaderCache,
 }
 
 pub enum Changes {
@@ -126,34 +126,6 @@ fn previous_job(conn: &Connection, path: &Path) -> rusqlite::Result<Option<(Job,
     .optional()
 }
 
-fn parse_edit(
-    index: &clang::Index,
-    lib: &clang::Library,
-    job: &Job,
-    cache: &mut Option<clang::Preamble>,
-) -> Option<clang::Tu> {
-    let source = std::fs::read(&job.file).ok()?;
-    if let Some(tu) = cache
-        .as_ref()
-        .and_then(|pch| pch.parse(index, &job.file, &job.args, &source))
-    {
-        return Some(tu);
-    }
-    *cache = None;
-    let Some(prefix) = clang::Preamble::prefix(&source) else {
-        return index.parse(&job.file, &job.args).ok();
-    };
-    std::thread::scope(|scope| {
-        let build = scope.spawn(|| {
-            clang::attach(lib);
-            clang::Preamble::build(&job.file, &job.args, prefix)
-        });
-        let result = index.parse(&job.file, &job.args).ok();
-        *cache = build.join().ok().flatten();
-        result
-    })
-}
-
 pub fn run(opts: &Options, edit: Option<Edit<'_>>) -> Result<Summary, String> {
     let started = Instant::now();
     let lib = clang::load()?;
@@ -173,7 +145,7 @@ pub fn run(opts: &Options, edit: Option<Edit<'_>>) -> Result<Summary, String> {
         match previous_job(&conn, edit.file).map_err(sql)? {
             Some((job, stamp)) => Some((edit, job, stamp)),
             None => {
-                *edit.preamble = None;
+                edit.headers.clear();
                 None
             }
         }
@@ -192,7 +164,7 @@ pub fn run(opts: &Options, edit: Option<Edit<'_>>) -> Result<Summary, String> {
             let saved = Some(edit.file);
             let pending = scope.spawn(move || schedule(connection, opts, saved));
             let index = clang::Index::new();
-            let parsed = parse_edit(&index, &lib, &job, edit.preamble);
+            let parsed = edit.headers.parse(&index, &job.file, &job.args);
             let plan = pending
                 .join()
                 .map_err(|_| "index planning thread failed")??;
@@ -202,7 +174,7 @@ pub fn run(opts: &Options, edit: Option<Edit<'_>>) -> Result<Summary, String> {
             {
                 parsed_early = parsed.map(|tu| (tu, index));
             } else {
-                *edit.preamble = None;
+                edit.headers.clear();
             }
             Ok(plan)
         })?
@@ -907,9 +879,9 @@ void update{suffix}(struct entry *p) {{ APPLY(p->state); }}
             jobs: 1,
             verbose: false,
         };
-        let mut preamble: Option<clang::Preamble> = None;
+        let mut headers = clang::HeaderCache::new(clang::load().unwrap());
         for step in 0..8 {
-            let previous = preamble.as_ref().map(|p| p.path().to_owned());
+            let previous = headers.wait();
             match step {
                 0 => edit(""),
                 1 => edit("_next"),
@@ -924,15 +896,15 @@ void update{suffix}(struct entry *p) {{ APPLY(p->state); }}
                 &opts,
                 Some(Edit {
                     file: &src,
-                    preamble: &mut preamble,
+                    headers: &mut headers,
                 }),
             )
             .unwrap();
             if matches!(step, 1 | 2 | 5 | 6) {
-                assert!(preamble.is_some(), "uncached step {step}");
+                assert!(headers.wait().is_some(), "uncached step {step}");
             }
             if matches!(step, 2 | 6) {
-                assert_eq!(preamble.as_ref().unwrap().path(), previous.unwrap());
+                assert_eq!(headers.wait(), previous);
             }
             assert_eq!(live.with_errors, 0);
             assert_eq!(live.reindexed, 1);

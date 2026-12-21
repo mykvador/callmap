@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::Cursor;
 use std::net::SocketAddr;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -27,6 +27,7 @@ pub struct App {
     pub db: PathBuf,
     pub names: Arc<RwLock<Names>>,
     pub revision: Option<Revisions>,
+    pub headers: Option<Arc<Mutex<crate::clang::HeaderCache>>>,
 }
 
 impl App {
@@ -38,6 +39,7 @@ impl App {
             db: db_path,
             names: Arc::new(RwLock::new(names)),
             revision: None,
+            headers: None,
         })
     }
 }
@@ -380,6 +382,11 @@ fn file(app: &App, conn: &Connection, id: i64) -> rusqlite::Result<Option<Value>
         return Ok(None);
     };
     let stale = db::stat(&path) != (mtime, size);
+    if !stale && path.ends_with(".c") {
+        if let Some(headers) = &app.headers {
+            crate::watch::prepare(headers, conn, &path, &bytes);
+        }
+    }
 
     let mut refs = Vec::new();
     let mut ids = Vec::new();

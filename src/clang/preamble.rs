@@ -4,9 +4,97 @@ use std::path::{Path, PathBuf};
 use clang_sys::*;
 use tempfile::NamedTempFile;
 
-use super::{Index, Tu};
+use super::{Index, Library, Tu};
 
-pub struct Preamble {
+pub struct HeaderCache {
+    lib: Library,
+    ready: Option<Preamble>,
+    pending: Option<std::thread::JoinHandle<Option<Preamble>>>,
+    discard: bool,
+}
+
+impl HeaderCache {
+    pub fn new(lib: Library) -> Self {
+        Self {
+            lib,
+            ready: None,
+            pending: None,
+            discard: false,
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.ready = None;
+        self.discard = self.pending.is_some();
+    }
+
+    fn collect(&mut self) {
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        let result = pending.join().ok().flatten();
+        if !std::mem::take(&mut self.discard) {
+            self.ready = result;
+        }
+    }
+
+    fn poll(&mut self) {
+        if self.pending.as_ref().is_some_and(|p| p.is_finished()) {
+            self.collect();
+        }
+    }
+
+    pub fn prepare(&mut self, file: &Path, args: &[String], source: &[u8]) {
+        self.poll();
+        if self.pending.is_some()
+            || self
+                .ready
+                .as_ref()
+                .is_some_and(|p| p.matches(file, args, source))
+        {
+            return;
+        }
+        let Some(prefix) = Preamble::prefix(source) else {
+            return;
+        };
+        let file = file.to_path_buf();
+        let args = args.to_vec();
+        let lib = self.lib.clone();
+        self.pending = std::thread::Builder::new()
+            .name("callmap-headers".into())
+            .spawn(move || {
+                super::attach(&lib);
+                Preamble::build(&file, &args, prefix)
+            })
+            .ok();
+    }
+
+    pub fn parse(&mut self, index: &Index, file: &Path, args: &[String]) -> Option<Tu> {
+        let source = std::fs::read(file).ok()?;
+        self.poll();
+        if let Some(preamble) = self
+            .ready
+            .as_ref()
+            .filter(|p| p.matches(file, args, &source))
+        {
+            if let Some(tu) = preamble.parse(index, file, args, &source) {
+                return Some(tu);
+            }
+            self.ready = None;
+        }
+        let tu = index.parse(file, args).ok()?;
+        self.prepare(file, args, &source);
+        Some(tu)
+    }
+
+    #[cfg(test)]
+    pub fn wait(&mut self) -> Option<PathBuf> {
+        self.collect();
+        self.ready.as_ref().map(|p| p.header.path().to_owned())
+    }
+}
+
+struct Preamble {
     file: PathBuf,
     args: Vec<String>,
     prefix: Vec<u8>,
@@ -16,12 +104,11 @@ pub struct Preamble {
 }
 
 impl Preamble {
-    #[cfg(test)]
-    pub fn path(&self) -> &Path {
-        self.header.path()
+    fn matches(&self, file: &Path, args: &[String], source: &[u8]) -> bool {
+        self.file == file && self.args == args && source.starts_with(&self.prefix)
     }
 
-    pub fn build(file: &Path, args: &[String], prefix: Vec<u8>) -> Option<Self> {
+    fn build(file: &Path, args: &[String], prefix: Vec<u8>) -> Option<Self> {
         let mut flags = args.to_vec();
         flags.extend(["-x".into(), "c-header".into()]);
         let index = Index::new();
@@ -68,10 +155,7 @@ impl Preamble {
         })
     }
 
-    pub fn parse(&self, index: &Index, file: &Path, args: &[String], source: &[u8]) -> Option<Tu> {
-        if self.file != file || self.args != args || !source.starts_with(&self.prefix) {
-            return None;
-        }
+    fn parse(&self, index: &Index, file: &Path, args: &[String], source: &[u8]) -> Option<Tu> {
         let mut flags = args.to_vec();
         flags.extend([
             "-include-pch".into(),
@@ -83,7 +167,7 @@ impl Preamble {
         (unit.diagnostics().errors == 0).then_some(unit)
     }
 
-    pub fn prefix(source: &[u8]) -> Option<Vec<u8>> {
+    fn prefix(source: &[u8]) -> Option<Vec<u8>> {
         let mut offset = 0;
         let mut end = 0;
         let mut includes = 0;

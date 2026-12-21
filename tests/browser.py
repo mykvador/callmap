@@ -212,6 +212,46 @@ def check_direct_sites(page, url):
     expect(page.locator(".row.at")).to_contain_text("entry44")
 
 
+def check_pointer_sites(page, url):
+    page.goto(url + "#/")
+    page.locator("#trace").click()
+    page.get_by_role("button", name="Paste stack").click()
+    area = page.get_by_label("Call stack", exact=True)
+
+    def check(stack):
+        area.fill(stack)
+        area.press("Control+Enter")
+        expect(page.locator(".journey h2")).to_contain_text("Stack matches")
+
+    check("#0 receive ()\n#1 repeat () at sites.c:10")
+    expect(page.locator(".via summary")).to_contain_text("handlers[2].run")
+    expect(page.locator(".row.at")).to_contain_text("handlers[2].run()")
+    selector = page.get_by_label("Call site for repeat", exact=True)
+    expect(selector.locator("option")).to_have_count(2)
+    selector.select_option("0")
+    expect(page.locator(".via summary")).to_contain_text("handlers[0].run")
+    expect(page.locator(".row.at")).to_contain_text("handlers[0].run()")
+    page.reload()
+    expect(page.locator(".via summary")).to_contain_text("handlers[0].run")
+    check("#0 receive ()\n#1 mixed () at sites.c:36")
+    expect(page.locator(".via summary")).to_contain_text("table[0]")
+    page.get_by_label("Call site for mixed", exact=True).select_option("0")
+    expect(page.locator(".via")).to_have_count(0)
+    expect(page.locator(".row.at")).to_contain_text("receive()")
+    check("#0 receive ()\n#1 invoke () at sites.c:19\n#2 pass () at sites.c:24")
+    locations = page.locator(".journey .inspect small")
+    expect(locations).to_have_text(["sites.c:24", "sites.c:19", "sites.c:2"])
+    expect(page.locator(".via button span")).to_have_text("sites.c:24")
+    page.reload()
+    expect(locations).to_have_text(["sites.c:24", "sites.c:19", "sites.c:2"])
+    page.get_by_label("Callback argument for invoke").select_option("0")
+    expect(locations).to_have_text(["sites.c:22", "sites.c:19", "sites.c:2"])
+    expect(page.locator(".via button span")).to_have_text("sites.c:22")
+    page.set_viewport_size({"width": 375, "height": 812})
+    assert page.locator("body").evaluate("e => e.scrollWidth <= innerWidth")
+    page.set_viewport_size({"width": 1320, "height": 820})
+
+
 def check_more_paths(page, url):
     page.goto(url + "#/")
     page.locator("#trace").click()
@@ -298,6 +338,7 @@ def test(browser, url, root=None):
         check_stack(page, url)
         if root:
             check_direct_sites(page, url)
+            check_pointer_sites(page, url)
             check_more_paths(page, url)
             check_watch(page, url, root)
         assert not errors, errors
@@ -314,6 +355,7 @@ def main():
         root = Path(tmp) / "devices"
         fixture = Path(__file__).resolve().parent / "fixtures/devices"
         shutil.copytree(fixture, root, ignore=shutil.ignore_patterns(".callmap"))
+        shutil.copyfile(fixture.parent / "sites/sites.c", root / "sites.c")
         (root / "batch.c").write_text(
             "void consume(int n) {}\nvoid batch(void) {\n"
             "    consume(10);\n    consume(20);\n    consume(30);\n}\n"

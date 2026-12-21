@@ -10,7 +10,7 @@ import { playback, type Frame } from "./playback.ts";
 import { chooseBindings } from "./bindings.ts";
 import { routeTabs } from "./routes.ts";
 import { stackBindings, stackInput } from "./stack.ts";
-import { binding, describe, report, type Traces } from "./traces.ts";
+import { binding, describe, report, siteCounts, type Traces } from "./traces.ts";
 import { download } from "./flow-export.ts";
 
 export function pathView(
@@ -322,11 +322,12 @@ export function pathView(
           }
         };
         const canExpand = limit === 5 && !limited && routes.length === 5;
-        const tabs = routeTabs(routes, active, choose, canExpand ? more : undefined);
         const { hops, picker, selected } = chooseBindings(routes[active], query);
+        const visible = routes.map((path, i) => i === active ? hops : path);
+        const tabs = routeTabs(visible, active, choose, canExpand ? more : undefined);
         const count = hops.length - 1;
         const unit = mode.select.hidden ? "call" : "step";
-        const different = (i: number) => i < count && lines[i] > 0 && lines[i] !== hops[i].line;
+        const different = (i: number) => query.has("lines") && i < count && lines[i] > 0 && lines[i] !== hops[i].line;
         const check = hops.some((_, i) => different(i)) ? "Order matches" : "Stack matches";
         const summary = h(
           "h2",
@@ -438,12 +439,7 @@ export function pathView(
                     h(
                       "span",
                       null,
-                      hop.bindings?.length
-                        ? "Why? · " +
-                            (hop.bindings.length + 1) +
-                            (hop.more_bindings ? "+" : "") +
-                            " call sites"
-                        : "Why?",
+                      hop.bindings?.length ? "Why? · " + siteCounts(hop, i) : "Why?",
                     ),
                   ),
                   picker(i, () => show(active, i)),

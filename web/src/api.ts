@@ -144,6 +144,8 @@ export type Hop = {
   evidence?: Assignment[];
   bindings?: {
     at: number;
+    via?: Sym;
+    element?: number;
     file: number;
     line: number;
     path: string;

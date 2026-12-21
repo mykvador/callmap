@@ -105,6 +105,8 @@ impl Search<'_, '_> {
             let file = row.get(0)?;
             hop.bindings.push(Binding {
                 at,
+                via: None,
+                element: None,
                 file,
                 line: row.get(1)?,
                 path: if hop.file == Some(file) {
@@ -123,12 +125,52 @@ impl Search<'_, '_> {
         if i + 1 >= chain.len() {
             return Ok(());
         }
-        if chain[i].direct_sites > 1 {
-            return self.direct_calls(i, hop, chain[i + 1].node.id);
+        let step = chain[i];
+        let target = chain[i + 1].node;
+        if step.direct_sites > 1 {
+            self.direct_calls(i, hop, target.id)?;
+        } else if i > 0 && step.via.is_some() && chain[i - 1].passes_argument() {
+            self.argument_bindings(chain, i, hop)?;
         }
-        if i == 0 || chain[i].via.is_none() || !chain[i - 1].passes_argument() {
+        if !self.walk.pointers || step.passes_argument() {
             return Ok(());
         }
+        let Some(edges) = self.next.get(&target) else {
+            return Ok(());
+        };
+        let mut seen = HashSet::new();
+        if let Some(via) = step.via {
+            seen.insert((via.file, via.start, via.slot));
+        }
+        let limit = hop.bindings.len() + 16;
+        let q = self.walk.query;
+        for &other in edges.iter().filter(|s| s.node == step.node) {
+            let Some(site) = other.via else {
+                continue;
+            };
+            if !seen.insert((site.file, site.start, site.slot)) {
+                continue;
+            }
+            if hop.bindings.len() >= limit {
+                hop.more_bindings = true;
+                break;
+            }
+            let alt = q.hop(hop.sym.clone(), other, Some(target.id), &chain[..i])?;
+            hop.bindings.push(Binding {
+                at: i,
+                via: alt.via,
+                file: site.file,
+                line: site.line,
+                path: q.file_path(site.file)?,
+                receiver: alt.receiver,
+                element: alt.element,
+                evidence: alt.evidence,
+            });
+        }
+        Ok(())
+    }
+
+    fn argument_bindings(&self, chain: &[Step], i: usize, hop: &mut Hop) -> Result<()> {
         let q = self.walk.query;
         let mut prefix = chain[..i].to_vec();
         for at in (0..i).rev() {
@@ -161,6 +203,8 @@ impl Search<'_, '_> {
                 }
                 hop.bindings.push(Binding {
                     at,
+                    via: None,
+                    element: None,
                     file,
                     line,
                     path: q.file_path(file)?,

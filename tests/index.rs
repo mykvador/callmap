@@ -857,6 +857,46 @@ void start(int n) { sometimes(n); always(); }
 }
 
 #[test]
+fn pointer_sites_keep_their_table_index_and_assignment() {
+    let root = copy_fixture("sites", "sites");
+    index(&root);
+    let path = |caller: &str, target: &str| {
+        let result = Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .args(["path", caller, target, "--exact", "--indirect", "--json"])
+            .arg(&root)
+            .output()
+            .unwrap();
+        assert!(result.status.success());
+        let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        data["routes"][0][0].clone()
+    };
+    for (name, first, second) in [("repeat", 8, 10), ("repeat_table", 13, 15)] {
+        let matched = path(name, "receive");
+        assert_eq!(matched["line"], first);
+        assert_eq!(matched["element"], 0);
+        let choices = matched["bindings"].as_array().unwrap();
+        assert_eq!(choices.len(), 1);
+        assert_eq!(choices[0]["element"], 2);
+        assert_eq!(choices[0]["line"], second);
+        assert_eq!(choices[0]["receiver"], matched["receiver"]);
+        assert_eq!(choices[0]["via"], matched["via"]);
+        let other = path(name, "discard");
+        assert_eq!(other["line"], first + 1);
+        assert!(other.get("bindings").is_none());
+    }
+    let aliases = path("aliases", "receive");
+    assert_eq!(aliases["evidence"][0]["line"], 27);
+    assert_eq!(aliases["bindings"][0]["line"], 32);
+    assert_eq!(aliases["bindings"][0]["evidence"][0]["line"], 31);
+    let mixed = path("mixed", "receive");
+    assert!(mixed["via"].is_null());
+    assert_eq!(mixed["bindings"][0]["via"]["name"], "table");
+    let both = path("both", "receive");
+    assert_ne!(both["via"]["id"], both["bindings"][0]["via"]["id"]);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn extra_routes_keep_the_first_five_and_stop_at_ten() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

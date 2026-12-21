@@ -52,7 +52,9 @@ Enable **Include possible pointer calls** for callbacks.
 Open **Why?** on a dashed step to inspect the assignments. When the same
 function is called from several lines, choose a **Call site**. Bookmarks
 and Markdown reports keep that choice. Callmap lists up to 64 additional
-direct sites or 16 alternative callback bindings.
+direct sites and 16 alternative pointer calls. When several callers pass
+the same callback, **Callback argument** selects the assignment separately
+from the line where the function pointer is invoked.
 
 ### Check a debugger stack
 

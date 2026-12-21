@@ -79,6 +79,36 @@ test("alternative call sites keep their own evidence, bookmarks and reports", ()
   assert.equal(chooseBindings(original, new URLSearchParams("binding=1.1.0")).hops[0].line, 18);
 });
 
+test("a stack can select a callback argument and a separate invocation on one hop", () => {
+  const source = { sym: main, file: 2, path: "main.c", line: 18 };
+  const invoke = { id: 8, name: "invoke", kind: "function" };
+  const evidence = [{ slot, value: tick, path: "main.c", file: 2, line: 21 }];
+  const bindings = [
+    { at: 0, file: 2, path: "main.c", line: 21, evidence },
+    { at: 1, file: 4, path: "ops.c", line: 47, via: slot, evidence: route[0].evidence },
+  ];
+  const original = [source, { ...route[0], sym: invoke, bindings }, route[1]];
+  const picks = stackBindings(original, [21, 47, 15]);
+  const query = new URLSearchParams("binding=" + picks);
+  const { hops } = chooseBindings(original, query);
+  assert.equal(hops[0].line, 21);
+  assert.equal(hops[1].line, 47);
+  assert.equal(hops[1].evidence, evidence);
+  assert.match(report(hops), /2 call sites · 2 arguments/);
+  assert.deepEqual(chooseBindings(original, new URLSearchParams("binding=1.1,1.2")).hops, hops);
+});
+
+test("switching between direct calls and dispatch tables updates the evidence", () => {
+  const bindings = [{ at: 0, file: 2, path: "main.c", line: 32, via: slot, receiver: table,
+    element: 2, evidence: route[0].evidence }];
+  const original = [{ sym: main, via: null, path: "main.c", line: 27, bindings }, route[1]];
+  const { hops } = chooseBindings(original, new URLSearchParams("binding=0.1"));
+  assert.equal(binding(hops[0]), "dispatch[2].fire");
+  assert.match(report(hops), /may call/);
+  assert.doesNotMatch(report(original), /may call/);
+  assert.equal(original[0].via, null);
+});
+
 test("source search treats C operators literally and uses UTF-16 offsets", () => {
   const source = "🌒\r\np->A[0]++;\nP->a[0]++;";
   assert.deepEqual(matches(source, "p->A[0]++", false), [

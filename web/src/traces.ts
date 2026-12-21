@@ -55,6 +55,16 @@ export function describe(path: Hop[], hash: string): Trace {
   };
 }
 
+export function siteCounts(hop: Hop, index: number) {
+  const entries = hop.bindings ?? [];
+  const calls = entries.filter((site) => site.at === index).length;
+  const args = entries.length - calls;
+  const count = (n: number) => (n + 1) + (hop.more_bindings ? "+" : "");
+  if (calls && args) return count(calls) + " call sites · " + count(args) + " arguments";
+  const possible = hop.via || entries.some((site) => site.via);
+  return count(entries.length) + (possible ? " possible call sites" : " direct call sites");
+}
+
 export function report(path: Hop[]) {
   const code = (text: string) => {
     const fence = "`".repeat(1 + Math.max(0, ...(text.match(/`+/g) || []).map((x) => x.length)));
@@ -77,9 +87,7 @@ export function report(path: Hop[]) {
     }
     lines.push(i + 1 + ". " + symbol(hop) + action + " at " + place);
     if (hop.bindings?.length) {
-      const total = hop.bindings.length + 1;
-      const count = (hop.more_bindings ? "at least " : "") + total;
-      lines.push("   - Showing one of " + count + (hop.via ? " possible call sites." : " direct call sites."));
+      lines.push("   - Showing one of " + siteCounts(hop, i) + ".");
     }
     for (const e of hop.evidence ?? []) {
       lines.push(

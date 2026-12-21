@@ -1,7 +1,7 @@
 use std::io::{self, Write};
 
 use crate::model::role;
-use crate::query::{Assignment, Hop, Impact, Item, Neighborhood, Report, Routes};
+use crate::query::{Assignment, Hop, Impact, Item, Neighborhood, Report, Routes, Sym};
 use crate::search::Hit;
 
 fn access(roles: u16) -> String {
@@ -166,6 +166,26 @@ fn assignments(out: &mut impl Write, evidence: &[Assignment], indent: &str) -> i
     Ok(())
 }
 
+fn via(
+    out: &mut impl Write,
+    slot: &Sym,
+    receiver: Option<&Sym>,
+    element: Option<u32>,
+) -> io::Result<()> {
+    if let Some(table) = receiver {
+        write!(out, "{}", table.qualified())?;
+        if let Some(index) = element {
+            write!(out, "[{index}]")?;
+        }
+        if table.id != slot.id {
+            write!(out, ".{}", slot.name)?;
+        }
+    } else {
+        write!(out, "{}", slot.qualified())?;
+    }
+    Ok(())
+}
+
 fn step(out: &mut impl Write, hop: &Hop) -> io::Result<()> {
     let file = hop.path.as_deref().unwrap_or("external");
     let line = hop.line.map(|n| format!(":{n}")).unwrap_or_default();
@@ -175,22 +195,17 @@ fn step(out: &mut impl Write, hop: &Hop) -> io::Result<()> {
     }
     if let Some(slot) = &hop.via {
         write!(out, "  possible via ")?;
-        if let Some(table) = &hop.receiver {
-            write!(out, "{}", table.qualified())?;
-            if let Some(index) = hop.element {
-                write!(out, "[{index}]")?;
-            }
-            if table.id != slot.id {
-                write!(out, ".{}", slot.name)?;
-            }
-        } else {
-            write!(out, "{}", slot.qualified())?;
-        }
+        via(out, slot, hop.receiver.as_ref(), hop.element)?;
     }
     writeln!(out)?;
     assignments(out, &hop.evidence, "    ")?;
     for option in &hop.bindings {
-        writeln!(out, "    alternative at {}:{}", option.path, option.line)?;
+        write!(out, "    alternative at {}:{}", option.path, option.line)?;
+        if let Some(slot) = &option.via {
+            write!(out, " via ")?;
+            via(out, slot, option.receiver.as_ref(), option.element)?;
+        }
+        writeln!(out)?;
         assignments(out, &option.evidence, "      ")?;
     }
     if hop.more_bindings {

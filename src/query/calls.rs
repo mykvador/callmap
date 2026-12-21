@@ -28,6 +28,10 @@ pub struct Assignment {
 #[derive(Serialize)]
 pub struct Binding {
     pub at: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub via: Option<Sym>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element: Option<u32>,
     pub file: i64,
     pub line: i64,
     pub path: String,

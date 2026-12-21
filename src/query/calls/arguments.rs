@@ -121,7 +121,6 @@ impl Walk<'_, '_> {
         if self.pointers {
             for slot in self.query.holders(state.id)? {
                 for (caller, _, _) in self.query.edges(slot, EdgeKind::CallVia, true)? {
-                    let mut seen = HashSet::new();
                     for site in self.matching(caller, slot, state.id)? {
                         let mut node = State::new(caller);
                         if let Some(param) = site.parameter {
@@ -138,15 +137,13 @@ impl Walk<'_, '_> {
                                     field: None,
                                 });
                         }
-                        if seen.insert(node) {
-                            out.push(Step {
-                                node,
-                                via: Some(site),
-                                direct_sites: 0,
-                                has_conditional: site.conditional,
-                                argument: None,
-                            });
-                        }
+                        out.push(Step {
+                            node,
+                            via: Some(site),
+                            direct_sites: 0,
+                            has_conditional: site.conditional,
+                            argument: None,
+                        });
                     }
                 }
             }

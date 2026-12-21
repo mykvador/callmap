@@ -80,10 +80,13 @@ export function matchFrame(frame: Frame, hits: Hit[]): Hit {
 export function stackBindings(hops: Hop[], lines: number[]) {
   const picks: string[] = [];
   hops.forEach((hop, i) => {
-    const n = hop.bindings?.findIndex((site) =>
-      lines[site.at] === site.line && hops[site.at]?.line !== site.line,
-    );
-    if (n != null && n >= 0) picks.push(i + "." + (n + 1));
+    if (!hop.bindings) return;
+    for (const local of [true, false]) {
+      const n = hop.bindings.findIndex((site) =>
+        (site.at === i) === local && lines[site.at] === site.line && hops[site.at]?.line !== site.line,
+      );
+      if (n >= 0) picks.push(i + "." + (n + 1));
+    }
   });
   return picks.join(",");
 }

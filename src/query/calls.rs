@@ -11,7 +11,7 @@ mod impact;
 mod paths;
 
 use crate::db::Result;
-use crate::model::{EdgeKind, Kind};
+use crate::model::{EdgeKind, Kind, role};
 pub use access::Access;
 pub use impact::Impact;
 pub use paths::{PathOptions, Routes};
@@ -66,6 +66,7 @@ struct Table {
 #[derive(Clone, Copy)]
 pub(super) struct CallSite {
     pub slot: i64,
+    conditional: bool,
     table: Option<Table>,
     bound: Option<i64>,
     parameter: Option<i64>,
@@ -123,7 +124,7 @@ impl<'q, 'c> Walk<'q, 'c> {
 impl Query<'_> {
     pub(super) fn call_sites(&self, caller: i64, slot: i64) -> Result<Vec<CallSite>> {
         let mut stmt = self.conn.prepare_cached(
-            "SELECT DISTINCT o.file,o.line,o.start,o.receiver,o.element,r.kind FROM occurrences o
+            "SELECT DISTINCT o.file,o.line,o.start,o.receiver,o.element,r.kind,o.role FROM occurrences o
              LEFT JOIN symbols r ON r.id=o.receiver
              WHERE o.container=?1 AND o.symbol=?2 AND o.role & 4 != 0
              ORDER BY o.file,o.start,o.receiver,o.element",
@@ -134,6 +135,7 @@ impl Query<'_> {
             let receiver = r.get::<_, Option<i64>>(3)?;
             Ok(CallSite {
                 slot,
+                conditional: r.get::<_, u16>(6)? & role::CONDITIONAL != 0,
                 file: r.get(0)?,
                 line: r.get(1)?,
                 start: r.get(2)?,

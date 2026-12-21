@@ -61,7 +61,7 @@ pub enum Request {
             help = "Filter accesses to a field or global"
         )]
         access: Access,
-        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=5), help = "Number of alternative routes including the shortest")]
+        #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u8).range(1..=PathOptions::MAX_ROUTES as i64), help = "Number of alternative routes including the shortest")]
         limit: u8,
         #[arg(long, help = "Omit a function from the search (repeatable)")]
         avoid: Vec<String>,

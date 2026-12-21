@@ -206,9 +206,10 @@ export const routes = (
   access: string,
   via: number[],
   exact = false,
+  limit = 5,
 ): Promise<{ routes: Hop[][]; limited: boolean; mismatch?: { at: number; from: string; to: string } }> =>
   get(
-    `paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=5&access=${access}&avoid=${avoid.join(",")}&via=${via.join(",")}&exact=${Number(exact)}`,
+    `paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=${limit}&access=${access}&avoid=${avoid.join(",")}&via=${via.join(",")}&exact=${Number(exact)}`,
   );
 export const impact = (
   id: number,

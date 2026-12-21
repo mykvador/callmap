@@ -275,7 +275,10 @@ fn api(
                     PathOptions {
                         indirect: id("indirect") == Some(1),
                         exact,
-                        limit: id("limit").unwrap_or(3).clamp(1, 5) as usize,
+                        limit: id("limit")
+                            .unwrap_or(3)
+                            .clamp(1, PathOptions::MAX_ROUTES as i64)
+                            as usize,
                         avoid,
                         via,
                         access,

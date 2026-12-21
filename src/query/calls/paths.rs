@@ -17,6 +17,8 @@ pub struct PathOptions {
 }
 
 impl PathOptions {
+    pub const MAX_ROUTES: usize = 10;
+
     pub fn max_via(exact: bool) -> usize {
         if exact { 126 } else { 8 }
     }
@@ -27,6 +29,7 @@ struct Cost {
     length: usize,
     indirect: usize,
     extra_sites: Reverse<u64>,
+    conditional: usize,
 }
 
 impl Cost {
@@ -40,6 +43,7 @@ impl Cost {
             length: self.length + 1,
             indirect: self.indirect + usize::from(step.via.is_some()),
             extra_sites: Reverse(self.extra_sites.0 + u64::from(extra)),
+            conditional: self.conditional + usize::from(step.has_conditional),
         }
     }
 }
@@ -356,7 +360,7 @@ impl Query<'_> {
             via.push(to);
             1
         } else {
-            limit.clamp(1, 5)
+            limit.clamp(1, PathOptions::MAX_ROUTES)
         };
         let avoid = avoid.into_iter().collect();
         let mut routes = Vec::new();

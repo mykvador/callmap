@@ -57,7 +57,7 @@ def snapshot(binary, project):
                     if kind == 1:
                         sources.append(sid)
                     for source in sources:
-                        key = f"paths?from={source}&to={sid}&{opts}&limit=5"
+                        key = f"paths?from={source}&to={sid}&{opts}&limit=10"
                         data[key] = get(key)
         for a, b, kind in db.execute("""
             SELECT src,dst,kind FROM edges UNION

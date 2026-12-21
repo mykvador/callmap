@@ -83,9 +83,8 @@ impl HeaderCache {
             }
             self.ready = None;
         }
-        let tu = index.parse(file, args).ok()?;
         self.prepare(file, args, &source);
-        Some(tu)
+        index.parse(file, args).ok()
     }
 
     #[cfg(test)]

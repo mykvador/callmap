@@ -124,6 +124,14 @@ struct Ctx {
 }
 
 impl Ctx {
+    fn call_role(self) -> u16 {
+        if self.conditional {
+            role::CALL | role::CONDITIONAL
+        } else {
+            role::CALL
+        }
+    }
+
     fn branch(self) -> Self {
         Self {
             conditional: true,
@@ -901,12 +909,7 @@ impl Extractor<'_> {
         let calling = ctx.role & role::CALL != 0;
         match kind {
             Kind::Function if calling => {
-                let role = if ctx.conditional {
-                    role::CALL | role::CONDITIONAL
-                } else {
-                    role::CALL
-                };
-                self.occur(loc, &name, id, role, ctx.container);
+                self.occur(loc, &name, id, ctx.call_role(), ctx.container);
             }
             Kind::Function => {
                 self.occur(loc, &name, id, role::ADDR, ctx.container);
@@ -921,7 +924,8 @@ impl Extractor<'_> {
                         element: Some(i),
                     })
                 };
-                self.record(loc, &name, id, ctx.role, ctx.container, table);
+                let role = if calling { ctx.call_role() } else { ctx.role };
+                self.record(loc, &name, id, role, ctx.container, table);
                 if !calling && ctx.slot != NONE && c.is_function_pointer() {
                     self.assign(Some(loc), ctx.slot, id, ctx.container);
                 }
@@ -930,7 +934,7 @@ impl Extractor<'_> {
         }
     }
 
-    fn bound_call(&mut self, prior: Cursor, callee: Cursor, owner: u32) -> Option<()> {
+    fn bound_call(&mut self, prior: Cursor, callee: Cursor, ctx: Ctx) -> Option<()> {
         let expr = strip(callee)?;
         if expr.kind() != CXCursor_DeclRefExpr {
             return None;
@@ -977,8 +981,8 @@ impl Extractor<'_> {
             expr.location()?,
             &decl.spelling(),
             slot,
-            role::CALL,
-            owner,
+            ctx.call_role(),
+            ctx.container,
             Some(Table {
                 symbol,
                 element: None,
@@ -994,7 +998,7 @@ impl Extractor<'_> {
         };
         if !args.is_empty()
             || previous
-                .and_then(|p| self.bound_call(p, *callee, ctx.container))
+                .and_then(|p| self.bound_call(p, *callee, ctx))
                 .is_none()
         {
             self.walk(*callee, ctx.with(NONE, role::CALL));

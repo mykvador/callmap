@@ -99,6 +99,7 @@ impl Walk<'_, '_> {
     pub(super) fn incoming(&mut self, state: State) -> Result<Vec<Step>> {
         let mut out = Vec::new();
         for (caller, roles, count) in self.query.edges(state.id, EdgeKind::Call, true)? {
+            let start = out.len();
             match state.required {
                 Some(
                     need @ Required {
@@ -108,9 +109,13 @@ impl Walk<'_, '_> {
                 Some(need) => self.pass(caller, state.id, need, &mut out)?,
                 None => out.push(Step {
                     direct_sites: count as u32,
-                    has_conditional: roles & role::CONDITIONAL != 0,
                     ..Step::direct(caller)
                 }),
+            }
+            if roles & role::CONDITIONAL != 0 {
+                for step in &mut out[start..] {
+                    step.has_conditional = true;
+                }
             }
         }
         if self.pointers {
@@ -138,7 +143,7 @@ impl Walk<'_, '_> {
                                 node,
                                 via: Some(site),
                                 direct_sites: 0,
-                                has_conditional: false,
+                                has_conditional: site.conditional,
                                 argument: None,
                             });
                         }

@@ -212,6 +212,33 @@ def check_direct_sites(page, url):
     expect(page.locator(".row.at")).to_contain_text("entry44")
 
 
+def check_more_paths(page, url):
+    page.goto(url + "#/")
+    page.locator("#trace").click()
+    choose(page, "endpoint-0", "fanout")
+    choose(page, "endpoint-1", "goal")
+    page.get_by_role("button", name="Trace path", exact=True).click()
+    buttons = page.locator(".route-tabs [aria-pressed]")
+    expect(buttons).to_have_count(5)
+    labels = buttons.locator("small").all_text_contents()
+    assert len(set(labels)) == 5 and all(name.startswith("branch_") for name in labels)
+    page.get_by_role("button", name="More paths").click()
+    expect(buttons).to_have_count(10)
+    assert labels == buttons.locator("small").all_text_contents()[:5]
+    expect(buttons.nth(5)).to_have_attribute("aria-pressed", "true")
+    buttons.nth(9).click()
+    target = buttons.nth(9).locator("small").text_content()
+    expect(page.locator(".journey .inspect b")).to_have_text(["fanout", target, "goal"])
+    assert "route=9" in page.url
+    page.reload()
+    expect(buttons.nth(9)).to_have_attribute("aria-pressed", "true")
+    expect(page.locator(".journey .inspect b")).to_have_text(["fanout", target, "goal"])
+    page.set_viewport_size({"width": 375, "height": 812})
+    assert page.locator("body").evaluate("e => e.scrollWidth <= innerWidth")
+    buttons.first.click()
+    expect(buttons.first).to_have_attribute("aria-pressed", "true")
+
+
 def check_watch(page, url, root):
     page.set_viewport_size({"width": 1320, "height": 820})
     page.goto(url + "#/")
@@ -271,6 +298,7 @@ def test(browser, url, root=None):
         check_stack(page, url)
         if root:
             check_direct_sites(page, url)
+            check_more_paths(page, url)
             check_watch(page, url, root)
         assert not errors, errors
     finally:
@@ -290,6 +318,12 @@ def main():
             "void consume(int n) {}\nvoid batch(void) {\n"
             "    consume(10);\n    consume(20);\n    consume(30);\n}\n"
             "void run_job(void) { batch(); }\nvoid start_job(void) { run_job(); }\n"
+        )
+        branches = [f"branch_{i}" for i in range(11)]
+        (root / "branches.c").write_text(
+            "void goal(void) {}\n"
+            + "".join(f"void {name}(void) {{ goal(); }}\n" for name in branches)
+            + "void fanout(void) {\n" + "".join(f"  {name}();\n" for name in branches) + "}\n"
         )
         for i in range(45):
             (root / f"extra{i}.c").write_text(f"static void local_run(void) {{}}\nvoid entry{i}(void) {{ local_run(); }}\n")

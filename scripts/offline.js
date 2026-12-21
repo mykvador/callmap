@@ -58,7 +58,7 @@ export async function get(path) {
       mode +
       "&access=" +
       access +
-      "&limit=5";
+      "&limit=10";
     const skip = new Set((q.get("avoid") || "").split(",").map(Number));
     const via = (q.get("via") || "").split(",").filter(Boolean).map(Number);
     const routes = (snapshot[key]?.routes || []).filter((path) => {
@@ -73,7 +73,8 @@ export async function get(path) {
       }
       return next === via.length;
     });
-    return endpoint === "path" ? routes[0] || [] : { routes, limited: false };
+    if (endpoint === "path") return routes[0] || [];
+    return { routes: routes.slice(0, Number(q.get("limit")) || 5), limited: false };
   }
   if (endpoint === "sites") {
     const mask = Number(q.get("mask"));

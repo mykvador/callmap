@@ -40,11 +40,50 @@ print(result.item4)
 """
 
 
-def observe(root, traced):
+LIBRARIES = {
+    "lapi.c": ["lua_pushlstring", "lua_getfield"],
+    "ldo.c": ["lua_resume"],
+    "lvm.c": ["luaV_finishget"],
+    "ltable.c": ["luaH_getint"],
+    "lparser.c": ["luaY_parser"],
+    "lstrlib.c": ["str_format", "str_pack"],
+    "lstate.c": ["lua_newthread"],
+}
+LIBRARY_EXAMPLE = """local function words()
+  return coroutine.wrap(function()
+    for token in string.gmatch("one two three four five", "%a+") do
+      coroutine.yield(string.upper(token))
+    end
+  end)
+end
+local t = {}
+for word in words() do t[#t + 1] = word end
+table.sort(t, function(a, b) return a > b end)
+assert(table.concat(t, ",") == "TWO,THREE,ONE,FOUR,FIVE")
+local bytes = string.pack("<i4s2", 12345, t[1])
+local n, name = string.unpack("<i4s2", bytes)
+assert(n == 12345 and name == t[1])
+local log = {}
+setmetatable(log, {__index = function(_, key)
+  return string.format("missing:%s", key)
+end})
+assert(log.first == "missing:first")
+local function compute(x) return x ^ 3 end
+assert(load(string.dump(compute))(3) == 27)
+local keep = {}
+for i = 1, 15 do keep[i] = string.rep(t[i % 5 + 1], i * 20) end
+local ok, err = xpcall(function() error("test") end, debug.traceback)
+assert(not ok and string.find(err, "test"))
+assert(utf8.len(utf8.char(76, 117, 97)) == 3)
+print(#keep + 1)
+"""
+
+
+def observe(root, traced, example=EXAMPLE, targets=TARGETS):
     shutil.copytree(root / "src", traced / "src")
     shutil.copyfile(root / "CMakeLists.txt", traced / "CMakeLists.txt")
     shutil.copy(Path(__file__).with_name("stack_capture.c"), traced)
-    for file, names in TARGETS.items():
+    for file, names in targets.items():
         path = traced / "src" / file
         code = path.read_text(encoding="utf8")
         for name in names:
@@ -56,7 +95,7 @@ def observe(root, traced):
     run(traced, "cmake", "-B", "build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug")
     run(traced, "cmake", "--build", "build", "--target", "lua")
     build = traced / "build"
-    (build / "example.lua").write_text(EXAMPLE, encoding="ascii")
+    (build / "example.lua").write_text(example, encoding="ascii")
     result = subprocess.run([build / "lua.exe", "example.lua"], cwd=build, capture_output=True,
                             timeout=60, check=True)
     assert result.stdout.strip() == b"16"
@@ -87,8 +126,9 @@ def compare(root, binary, pairs, jobs, verify):
     cases = []
     missing = []
     checked = 0
+    limit = 10 if verify else 5
     for (src, dst), observed in sorted(pairs.items()):
-        result = query("path", src, dst, "--limit", "5", "--indirect")
+        result = query("path", src, dst, "--limit", str(limit), "--indirect")
         assert not result["limited"]
         routes = [
             tuple(h["sym"]["name"] + "@" + (h["sym"]["path"] or "") for h in route)
@@ -106,16 +146,20 @@ def compare(root, binary, pairs, jobs, verify):
                     assert len(exact["routes"]) == 1
                     assert tuple(h["sym"]["name"] + "@" + (h["sym"]["path"] or "")
                                  for h in exact["routes"][0]) == path
+        rank = next((i for i, route in enumerate(routes, 1) if route in observed), None)
         cases.append({
             "from": src, "to": dst, "first": routes[0] if routes else None,
-            "first_matches": bool(routes and routes[0] in observed),
-            "any_matches": any(r in observed for r in routes),
+            "first_matches": rank == 1, "any_matches": rank is not None and rank <= 5,
+            "first_observed_rank": rank,
         })
     return {
         "checked_stacks": checked, "matched_stacks": checked - len(missing), "unmatched": missing,
         "pairs": len(cases), "reachable": sum(c["first"] is not None for c in cases),
         "first_matches": sum(c["first_matches"] for c in cases),
-        "any_matches": sum(c["any_matches"] for c in cases), "cases": cases,
+        "any_matches": sum(c["any_matches"] for c in cases),
+        "matches_by_limit": [sum((c["first_observed_rank"] or limit + 1) <= n for c in cases)
+                             for n in range(1, limit + 1)],
+        "cases": cases,
     }
 
 
@@ -126,6 +170,8 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--baseline", type=Path)
     parser.add_argument("--jobs", type=int, default=1)
+    parser.add_argument("--libraries", action="store_true",
+                        help="test a second workload, excluding pairs seen in the first")
     args = parser.parse_args()
     if hashlib.sha256(args.archive.read_bytes()).hexdigest() != SHA256:
         parser.error("expected the unmodified Lua 5.4.8 source archive")
@@ -135,11 +181,20 @@ def main():
         root = Path(tmp).resolve() / "lua-5.4.8"
         (root / "CMakeLists.txt").write_text(CMAKE, encoding="ascii")
         observed, pairs = observe(root, root.parent / "traced")
+        example = EXAMPLE
+        if args.libraries:
+            example = LIBRARY_EXAMPLE
+            targets = {file: names.copy() for file, names in TARGETS.items()}
+            for file, names in LIBRARIES.items():
+                targets.setdefault(file, []).extend(names)
+            observed, more = observe(root, root.parent / "libraries", example, targets)
+            pairs = {pair: paths for pair, paths in more.items() if pair not in pairs}
+            assert pairs
         print(len(observed), "targets reached,", len(pairs), "pairs", flush=True)
         run(root, args.callmap.resolve(), "compdb", ".", "--run", "--", "-G", "Ninja",
             "-DCMAKE_BUILD_TYPE=Debug")
         report = {
-            "sha256": SHA256, "input": EXAMPLE, "observed_targets": observed,
+            "sha256": SHA256, "input": example, "only_new_pairs": args.libraries, "observed_targets": observed,
             "observed_paths": sorted(p for routes in pairs.values() for p in routes),
         }
         for key, binary in (("baseline", args.baseline), ("current", args.callmap)):

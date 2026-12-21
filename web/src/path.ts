@@ -8,6 +8,7 @@ import { access, label } from "./names.ts";
 import { tool } from "./icons.ts";
 import { playback, type Frame } from "./playback.ts";
 import { chooseBindings } from "./bindings.ts";
+import { routeTabs } from "./routes.ts";
 import { stackBindings, stackInput } from "./stack.ts";
 import { binding, describe, report, type Traces } from "./traces.ts";
 import { download } from "./flow-export.ts";
@@ -225,8 +226,12 @@ export function pathView(
         return;
       }
       run.disabled = false;
+      const requested = Number(query.get("route"));
+      let limit = requested >= 5 ? 10 : 5;
+      const searchRoutes = (count: number) =>
+        api.routes(from, to, indirect, skipped, mode.value, exact ? frames : stops.ids, exact, count);
       const [response, ignored] = await Promise.all([
-        api.routes(from, to, indirect, skipped, mode.value, exact ? frames : stops.ids, exact),
+        searchRoutes(limit),
         Promise.all(skipped.map((id) => api.brief(id).catch(() => null))),
       ]);
       if (stamp !== version || !view.isConnected) return;
@@ -242,7 +247,8 @@ export function pathView(
           ),
         ),
       );
-      const { routes, limited, mismatch } = response;
+      let { routes, limited } = response;
+      const { mismatch } = response;
       if (exact) {
         if (routes.length) {
           stack.populate(routes[0].map((hop) => hop.sym), lines);
@@ -289,27 +295,34 @@ export function pathView(
       expand(false);
       title.textContent = fields.map((field) => field.input.value).join(" → ");
       const show = (active: number, expanded?: number) => {
-        const tabs = h("div", { class: "route-tabs", "aria-label": "Alternative paths" });
-        if (routes.length > 1)
-          routes.forEach((route, index) => {
-            tabs.append(
-              h(
-                "button",
-                {
-                  "aria-pressed": String(index === active),
-                  onclick: () => {
-                    query.delete("step");
-                    query.delete("proof");
-                    query.delete("binding");
-                    query.set("route", String(index));
-                    show(index);
-                  },
-                },
-                "Path " + (index + 1),
-                h("span", null, route.length - 1 + (route.some((x) => x.via) ? " · possible" : " · direct")),
-              ),
+        const choose = (index: number) => {
+          query.delete("step");
+          query.delete("proof");
+          query.delete("binding");
+          query.set("route", String(index));
+          show(index);
+          const current = result.querySelector<HTMLButtonElement>('.route-tabs [aria-pressed="true"]');
+          current?.focus({ preventScroll: true });
+          current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+        };
+        const more = async () => {
+          const next = await searchRoutes(10);
+          if (stamp !== version || !tabs.isConnected) return;
+          limit = 10;
+          limited = next.limited;
+          if (next.routes.length > routes.length) {
+            const firstNew = routes.length;
+            routes = next.routes;
+            choose(firstNew);
+          } else {
+            show(active);
+            if (!limited) result.querySelector(".route-tabs")?.append(
+              h("small", { role: "status" }, "All available paths shown."),
             );
-          });
+          }
+        };
+        const canExpand = limit === 5 && !limited && routes.length === 5;
+        const tabs = routeTabs(routes, active, choose, canExpand ? more : undefined);
         const { hops, picker, selected } = chooseBindings(routes[active], query);
         const count = hops.length - 1;
         const unit = mode.select.hidden ? "call" : "step";
@@ -498,7 +511,6 @@ export function pathView(
           error,
         );
       };
-      const requested = Number(query.get("route"));
       show(Number.isInteger(requested) && requested >= 0 && requested < routes.length ? requested : 0);
     } catch {
       if (stamp === version) error();

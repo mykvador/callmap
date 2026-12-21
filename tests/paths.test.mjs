@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { binding, describe, report } from "../web/src/traces.ts";
 import { matchFrame, readStack, stackBindings } from "../web/src/stack.ts";
 import { chooseBindings } from "../web/src/bindings.ts";
+import { branches } from "../web/src/routes.ts";
 import { matches } from "../web/src/find.ts";
 
 const main = { name: "main", id: 3, path: "main.c", kind: "function" };
@@ -86,6 +87,16 @@ test("source search treats C operators literally and uses UTF-16 offsets", () =>
   ]);
   assert.equal(matches(source, "p->A[0]++", true).length, 1);
   assert.deepEqual(matches(source, "", true), []);
+});
+
+test("route tabs point to distinctive functions and ignore common wrappers", () => {
+  const start = { sym: main };
+  const end = { sym: tick };
+  const wrap = { sym: { id: 10, name: "common" } };
+  const a = { sym: { id: 11, name: "alpha" } };
+  const b = { sym: { id: 12, name: "beta" } };
+  assert.deepEqual(branches([[start, wrap, a, end], [start, wrap, b, end]]), ["alpha", "beta"]);
+  assert.deepEqual(branches([[start, end], [start, a, end]]), ["", "alpha"]);
 });
 
 test("debugger frames keep call lines, repeated functions and numbered order", () => {

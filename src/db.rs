@@ -12,7 +12,7 @@ use occurrences::{Occurrences, Site};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 14;
+const SCHEMA_VERSION: i64 = 15;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -139,7 +139,7 @@ pub fn open_rw(path: &Path) -> std::result::Result<Connection, Box<dyn std::erro
             "INSERT INTO symbols SELECT * FROM old_symbols;
              DROP TABLE old_symbols;",
         )?;
-    } else if matches!(version, 12 | 13) {
+    } else if matches!(version, 12..=14) {
         tx.execute_batch(SCHEMA)?;
     } else if version != SCHEMA_VERSION {
         tx.execute_batch(
@@ -151,6 +151,16 @@ pub fn open_rw(path: &Path) -> std::result::Result<Connection, Box<dyn std::erro
     }
     if matches!(version, 11..=13) {
         tx.execute("UPDATE files SET mtime=-2", [])?;
+    } else if version == 14 {
+        tx.execute(
+            "UPDATE files SET mtime=-2 WHERE path IN (
+                SELECT file FROM units WHERE id IN (
+                    SELECT DISTINCT o.unit FROM occurrences o
+                    JOIN symbols s ON s.id=o.symbol WHERE o.role & 4 != 0 AND s.kind<>?1
+                )
+            )",
+            [Kind::Function as u8],
+        )?;
     }
     if version != SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;

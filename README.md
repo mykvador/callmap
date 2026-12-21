@@ -45,8 +45,10 @@ to eight stops in order, or use **Skip** to find paths around a function.
 step. On a phone, use **Edit** to change the endpoints and stops.
 
 The shortest route comes first. Ties favour fewer pointer calls, then
-repeated direct calls outside conditional branches. Up to five routes
-are available. Enable **Include possible pointer calls** for callbacks.
+repeated direct calls outside branches and fewer conditional calls.
+Each tab names a function that helps distinguish that path. **More paths**
+expands the first five results to at most ten.
+Enable **Include possible pointer calls** for callbacks.
 Open **Why?** on a dashed step to inspect the assignments. When the same
 function is called from several lines, choose a **Call site**. Bookmarks
 and Markdown reports keep that choice. Callmap lists up to 64 additional
@@ -149,7 +151,7 @@ callmap path vfs_write@fs/read_write.c new_sync_write@fs/read_write.c
 callmap impact file.f_pos@include/linux/fs.h --access write --depth 1
 ```
 
-- `path` accepts `--limit 1` through `--limit 5`. Repeat `--via NAME` to specify
+- `path` accepts `--limit 1` through `--limit 10`. Repeat `--via NAME` to specify
   required stops in order or `--avoid NAME` to exclude functions. With
   `--exact`, list every intermediate function with `--via`. The JSON result
   includes a zero-based `mismatch.at` and the two names at a gap.
@@ -234,13 +236,21 @@ explicit intermediate functions, the path to `luaY_parser` matched the
 recorded sequence of 16 calls in `luac` and 17 in `lua`. Both unconstrained
 shortest paths had 12 calls and differed from the recorded stacks.
 
-A [second Lua run](tests/lua_routes.py) recorded calls to 14 functions.
-We kept 842 distinct stack segments of two to six calls without repeated
-frames. Among 393 endpoint pairs, the first route matched an observed
-sequence for 254, and the first five contained a match for 367. Indexing
-with one and eight workers produced the same results. Given the full
-segments, `--exact` accepted all 842. This set measures coverage of observed
-calls. It has no negative cases for estimating false positives.
+The [Lua route check](tests/lua_routes.py) records stack segments of two
+to six calls without repeated frames. A second workload covers coroutines,
+sorting, string packing, binary chunks and error handling. Its results
+exclude all endpoint pairs seen in the first workload.
+
+| Workload | Pairs | First path | First five | First ten | Supplied stacks accepted |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Parser, tables and errors | 393 | 260 | 379 | 386 | 842 of 842 |
+| Libraries, new pairs only | 237 | 135 | 216 | 226 | 376 of 376 |
+
+The three path columns count pairs for which at least one returned path
+matched an observed sequence. The final column gives `--exact` the entire
+sequence up front. The first workload helped tune the ranking. Its results
+were identical with one and eight workers. These samples contain only
+observed calls, so they cannot estimate the rate of false positives.
 
 To reproduce these runs, use Python 3.12, CMake and Ninja in an x64 MSVC
 developer shell. Supply the official [Lua](https://www.lua.org/ftp/)
@@ -252,6 +262,7 @@ reads the untouched C sources.
 python scripts/zlib_routes.py target/release/callmap.exe zlib-1.4.tar.gz --clangd path/to/clangd.exe --output zlib.json
 python tests/lua.py target/release/callmap.exe lua-5.4.8.tar.gz --output lua.json
 python tests/lua_routes.py target/release/callmap.exe lua-5.4.8.tar.gz --jobs 8 --output routes.json
+python tests/lua_routes.py target/release/callmap.exe lua-5.4.8.tar.gz --libraries --output libraries.json
 ```
 
 ## Linux benchmark

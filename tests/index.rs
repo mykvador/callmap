@@ -798,6 +798,105 @@ fn upgrading_keeps_bookmarks_and_refuses_to_overwrite_a_newer_index() {
 }
 
 #[test]
+fn upgrade_refreshes_only_units_with_pointer_calls_and_keeps_saved_ids() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    std::fs::write(root.join("other.c"), "void other(void) {}\n").unwrap();
+    std::fs::write(
+        root.join("api.c"),
+        r#"void end(void) {}
+static void (*handler)(void) = end;
+void sometimes(int n) { if (n) handler(); }
+void always(void) { handler(); }
+void start(int n) { sometimes(n); always(); }
+"#,
+    )
+    .unwrap();
+    index(root);
+    let db = root.join(".callmap/index.db");
+    let identity = || {
+        Connection::open(&db)
+            .unwrap()
+            .query_row("SELECT id FROM symbols WHERE name='start'", [], |row| {
+                row.get::<_, i64>(0)
+            })
+            .unwrap()
+    };
+    let saved = identity();
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "UPDATE occurrences SET role=role & ~1024 WHERE role & 4 != 0;
+             UPDATE edges SET roles=roles & ~1024 WHERE kind=2;
+             PRAGMA user_version=14;",
+        )
+        .unwrap();
+    }
+    let run = |args: &[&str]| {
+        let result = Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .args(args)
+            .arg("--json")
+            .arg(root)
+            .output()
+            .unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    let refresh = run(&["index"]);
+    assert_eq!(refresh["parsed"], 1);
+    assert_eq!(refresh["units"], 2);
+    assert_eq!(saved, identity());
+    assert_eq!(run(&["index"])["parsed"], 0);
+    let routes = run(&["path", "start", "end", "--indirect", "--limit", "10"]);
+    assert_eq!(routes["routes"][0][1]["sym"]["name"], "always");
+    assert_eq!(routes["routes"][1][1]["sym"]["name"], "sometimes");
+}
+
+#[test]
+fn extra_routes_keep_the_first_five_and_stop_at_ten() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut fixture = String::from("void goal(void) {}\n");
+    for i in 0..11 {
+        fixture.push_str(&format!("void step{i}(void) {{ goal(); }}\n"));
+    }
+    fixture.push_str("void start(void) {\n");
+    for i in 0..11 {
+        fixture.push_str(&format!("    step{i}();\n"));
+    }
+    fixture.push_str("}\n");
+    std::fs::write(root.join("routes.c"), fixture).unwrap();
+    index(root);
+    let request = |n: &str| {
+        Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .args(["path", "start", "goal", "--limit", n, "--json"])
+            .arg(root)
+            .output()
+            .unwrap()
+    };
+    let paths = |n: &str| {
+        let result = request(n);
+        assert!(result.status.success());
+        let data: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        data["routes"].as_array().unwrap().clone()
+    };
+    let short = paths("5");
+    let long = paths("10");
+    assert_eq!(long.len(), 10);
+    assert_eq!(short, long[..5]);
+    let unique: BTreeSet<_> = long
+        .iter()
+        .map(|p| p[1]["sym"]["id"].as_i64().unwrap())
+        .collect();
+    assert_eq!(unique.len(), 10);
+    assert!(!request("11").status.success());
+}
+
+#[test]
 fn exact_paths_preserve_recursion_and_validate_the_callback_chain() {
     let root = copy_fixture("dispatch", "exact");
     std::fs::write(

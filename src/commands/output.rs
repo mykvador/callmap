@@ -122,7 +122,15 @@ pub fn inspect(out: &mut impl Write, n: &Neighborhood) -> io::Result<()> {
 }
 
 pub fn routes(out: &mut impl Write, r: &Routes) -> io::Result<()> {
-    if r.routes.is_empty() {
+    if let Some(gap) = &r.mismatch {
+        writeln!(
+            out,
+            "No matching call at step {} ({} -> {}) for this sequence",
+            gap.at + 1,
+            gap.from,
+            gap.to
+        )?;
+    } else if r.routes.is_empty() {
         writeln!(out, "No path found in this index")?;
     }
     for (index, path) in r.routes.iter().enumerate() {

@@ -9,10 +9,17 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub struct PathOptions {
     pub indirect: bool,
+    pub exact: bool,
     pub limit: usize,
     pub avoid: Vec<i64>,
     pub via: Vec<i64>,
     pub access: Access,
+}
+
+impl PathOptions {
+    pub fn max_via(exact: bool) -> usize {
+        if exact { 126 } else { 8 }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -57,6 +64,15 @@ impl Visit {
 pub struct Routes {
     pub routes: Vec<Vec<Hop>>,
     pub limited: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mismatch: Option<Mismatch>,
+}
+
+#[derive(Serialize)]
+pub struct Mismatch {
+    pub at: usize,
+    pub from: String,
+    pub to: String,
 }
 
 struct Search<'q, 'c> {
@@ -64,6 +80,8 @@ struct Search<'q, 'c> {
     next: HashMap<State, Vec<Step>>,
     remaining: usize,
     users: Users,
+    exact: bool,
+    mismatch: Option<usize>,
 }
 
 impl Search<'_, '_> {
@@ -185,6 +203,7 @@ impl Search<'_, '_> {
                 return Ok(Some(path));
             }
             let mut layer = Vec::new();
+            let pending = frontier[0].pending;
             for node in frontier {
                 if self.remaining == 0 {
                     return Ok(None);
@@ -198,6 +217,9 @@ impl Search<'_, '_> {
                 self.remaining = self.remaining.saturating_sub(1 + edges.len());
                 for &step in edges.iter() {
                     let src = Visit::at(step.node, &via[..node.pending]);
+                    if self.exact && src.pending == node.pending {
+                        continue;
+                    }
                     if avoid.contains(&step.node.id)
                         || (node == origin && skip.contains(&step.node.id))
                     {
@@ -212,6 +234,9 @@ impl Search<'_, '_> {
                     }
                     parent.insert(src, (node, step));
                 }
+            }
+            if self.exact && layer.is_empty() {
+                self.mismatch = pending.checked_sub(1);
             }
             frontier = layer;
         }
@@ -292,12 +317,13 @@ impl Query<'_> {
     pub fn paths(&self, from: i64, to: i64, options: PathOptions) -> Result<Option<Routes>> {
         let PathOptions {
             indirect,
+            exact,
             limit,
             avoid,
-            via,
+            mut via,
             access,
         } = options;
-        if via.len() > 8 {
+        if via.len() > PathOptions::max_via(exact) || (exact && !avoid.is_empty()) {
             return Ok(None);
         }
         for id in std::iter::once(from).chain(via.iter().copied()) {
@@ -308,7 +334,7 @@ impl Query<'_> {
         let mut next = HashMap::new();
         let users = match self.kind_of(to)? {
             Some(Kind::Function) if access == Access::Any => Users::new(),
-            Some(Kind::Field | Kind::Global) => {
+            Some(Kind::Field | Kind::Global) if !exact => {
                 let users = self.accessors(to, access)?;
                 let mut sources: Vec<_> = users.keys().copied().map(Step::direct).collect();
                 sources.sort_unstable_by_key(|step| users[&step.node.id].order);
@@ -322,6 +348,15 @@ impl Query<'_> {
             next,
             remaining: usize::MAX,
             users,
+            exact,
+            mismatch: None,
+        };
+        let limit = if exact {
+            via.insert(0, from);
+            via.push(to);
+            1
+        } else {
+            limit.clamp(1, 5)
         };
         let avoid = avoid.into_iter().collect();
         let mut routes = Vec::new();
@@ -329,7 +364,7 @@ impl Query<'_> {
             search.shortest(Step::direct(to), from, &avoid, &HashSet::new(), &via)?
         {
             search.remaining = 500_000;
-            for mut chain in search.alternatives(first, limit.clamp(1, 5), &avoid, &via)? {
+            for mut chain in search.alternatives(first, limit, &avoid, &via)? {
                 chain.reverse();
                 let mut path = Vec::with_capacity(chain.len());
                 for (i, step) in chain.iter().enumerate() {
@@ -354,9 +389,22 @@ impl Query<'_> {
                 routes.push(path);
             }
         }
+        let mismatch = if let Some(at) = search.mismatch {
+            let (Some(caller), Some(callee)) = (self.sym(via[at])?, self.sym(via[at + 1])?) else {
+                return Ok(None);
+            };
+            Some(Mismatch {
+                at,
+                from: caller.name,
+                to: callee.name,
+            })
+        } else {
+            None
+        };
         Ok(Some(Routes {
             routes,
             limited: search.remaining == 0,
+            mismatch,
         }))
     }
 }

@@ -44,13 +44,29 @@ to eight stops in order, or use **Skip** to find paths around a function.
 **Map** opens its neighbours and **Resume path** returns to the selected
 step. On a phone, use **Edit** to change the endpoints and stops.
 
-The shortest route comes first. Up to five alternatives are available.
-Only direct calls are included by default. Enable **Include possible
-pointer calls** for callbacks. Dashed steps show the assignments that
-made a target plausible. If several calls pass a matching argument, open
-**Why?** and choose a **Call site**. The selected line and its assignments
-stay with the bookmark and Markdown report. Callmap shows up to 16 other
-sites. A static path does not establish that the program executed it.
+The shortest route comes first. Ties favour fewer pointer calls, then
+repeated direct calls outside conditional branches. Up to five routes
+are available. Enable **Include possible pointer calls** for callbacks.
+Open **Why?** on a dashed step to inspect the assignments. When the same
+function is called from several lines, choose a **Call site**. Bookmarks
+and Markdown reports keep that choice. Callmap lists up to 64 additional
+direct sites or 16 alternative callback bindings.
+
+### Check a debugger stack
+
+Press **P**, then **Paste stack**. Paste consecutive GDB or LLDB frames,
+or enter a sequence such as `main → dispatch → on_event`. Press **Ctrl Enter**
+or **Cmd Enter**. Numbered frames are ordered automatically. For ambiguous
+names, add a path as in `main@src/app.c`.
+
+Callmap checks 2 to 128 adjacent frames, including recursive calls. A
+matching debugger line selects a call site when available. The view flags
+lines that differ. **Fill gaps between frames** can search through up to
+eight distinct intermediate functions. A static match still depends on
+runtime branches and pointer values.
+
+The browser resolves function names against the local index. Arguments
+stay in the tab. A saved path contains symbol IDs and optional line numbers.
 
 | Action | How |
 | --- | --- |
@@ -118,7 +134,7 @@ callmap index tests/fixtures/devices
 callmap doctor tests/fixtures/devices
 callmap search device.refs tests/fixtures/devices
 callmap inspect dispatch tests/fixtures/devices
-callmap path main on_event --indirect --via dispatch tests/fixtures/devices
+callmap path main on_event --indirect --via dispatch --exact tests/fixtures/devices
 callmap path main device.refs --access write tests/fixtures/devices
 callmap impact device.refs --access update --depth 3 tests/fixtures/devices
 ```
@@ -134,7 +150,9 @@ callmap impact file.f_pos@include/linux/fs.h --access write --depth 1
 ```
 
 - `path` accepts `--limit 1` through `--limit 5`. Repeat `--via NAME` to specify
-  required stops in order or `--avoid NAME` to exclude functions.
+  required stops in order or `--avoid NAME` to exclude functions. With
+  `--exact`, list every intermediate function with `--via`. The JSON result
+  includes a zero-based `mismatch.at` and the two names at a gap.
 - `impact` walks back through callers up to `--depth 12`. Use `--filter TEXT`
   to narrow results by name or file.
 - Both accept `--indirect` and filter data accesses with `--access`.
@@ -150,7 +168,10 @@ The Rust indexer reads C translation units with libclang. The local server
 serves the compiled TypeScript interface and reads `.callmap/index.db`.
 On save, the watcher groups file events and refreshes affected units. It
 retains unchanged references, updates affected edges in a transaction and
-refreshes the map in place. Changes to common headers can affect many units.
+refreshes the map in place. Opening a C file in watch mode starts preparing
+its headers in the background. Saving before they are ready still works.
+Changes to compiler options or headers can invalidate the cache, and a
+common header can affect many units.
 
 - Coverage follows the active build. Disabled branches and drivers are
   absent. Callmap uses the first usable command for each `.c` file. Guarded
@@ -195,17 +216,17 @@ this run, in 54 distinct sequences of function names.
 
 | Query | Observed pairs found | Additional pairs | Pairs with an exact stack match |
 | --- | ---: | ---: | ---: |
-| Callmap, first path with `--indirect` | 24 | 7 | 23 |
+| Callmap, first path with `--indirect` | 24 | 7 | 24 |
 | Callmap, tied shortest paths among the first five | 24 | 7 | 24 |
 | clangd 23.1.0, tied shortest paths through incoming calls | 24 | 7 | 11 |
 
 A pair scores one match if a candidate has exactly the observed sequence
 of functions from entry to target. For instance, `cover_back` reached
 `mem_alloc` through `inflateBackInit_`. The incoming hierarchy led through
-`mem_setup`, which stores the pointer. For `cover_inflate` to `inflate_table`
-the first Callmap path went through `inf`. The recorded paths went through
-`try`, visible in the alternatives. Additional pairs could occur with other
-inputs. This checks a single program and one clangd interface.
+`mem_setup`, which stores the pointer. We used this test program to tune
+the tie breaker. Additional pairs could occur with other inputs. This checks
+one program and one clangd interface. Given each complete sequence,
+`--exact` accepted all 54 recorded stacks.
 
 The [Lua 5.4.8 check](tests/lua.py) indexes both executables, selects
 each CMake target and verifies six writers of `lua_State.status`. With
@@ -213,15 +234,24 @@ explicit intermediate functions, the path to `luaY_parser` matched the
 recorded sequence of 16 calls in `luac` and 17 in `lua`. Both unconstrained
 shortest paths had 12 calls and differed from the recorded stacks.
 
+A [second Lua run](tests/lua_routes.py) recorded calls to 14 functions.
+We kept 842 distinct stack segments of two to six calls without repeated
+frames. Among 393 endpoint pairs, the first route matched an observed
+sequence for 254, and the first five contained a match for 367. Indexing
+with one and eight workers produced the same results. Given the full
+segments, `--exact` accepted all 842. This set measures coverage of observed
+calls. It has no negative cases for estimating false positives.
+
 To reproduce these runs, use Python 3.12, CMake and Ninja in an x64 MSVC
 developer shell. Supply the official [Lua](https://www.lua.org/ftp/)
-and [zlib](https://zlib.net/) tarballs. Both scripts verify the archives
+and [zlib](https://zlib.net/) tarballs. The scripts verify the archives
 and instrument separate temporary copies for the debug builds. Callmap
 reads the untouched C sources.
 
 ```powershell
 python scripts/zlib_routes.py target/release/callmap.exe zlib-1.4.tar.gz --clangd path/to/clangd.exe --output zlib.json
 python tests/lua.py target/release/callmap.exe lua-5.4.8.tar.gz --output lua.json
+python tests/lua_routes.py target/release/callmap.exe lua-5.4.8.tar.gz --jobs 8 --output routes.json
 ```
 
 ## Linux benchmark

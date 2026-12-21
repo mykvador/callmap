@@ -85,6 +85,10 @@ def compare(query, program, observed):
     hops = route(STOPS[program])
     names = [hop["sym"]["name"] for hop in hops]
     assert names == [frame["name"] for frame in observed], (names, observed)
+    frames = [frame["name"] + "@src/" + frame["file"] for frame in observed]
+    via = [arg for frame in frames[1:-1] for arg in ("--via", frame)]
+    exact = query("path", frames[0], frames[-1], "--exact", "--indirect", *via)
+    assert exact["routes"] == [hops], exact
     assert [Path(hop["path"]).name for hop in hops] == [frame["file"] for frame in observed]
     dispatch = names.index("luaD_precall")
     call = hops[dispatch + 1]

@@ -79,7 +79,7 @@ def observed(root):
     return paths
 
 
-def callmap_paths(binary, root):
+def callmap_paths(binary, root, stacks):
     def query(*args):
         return json.loads(run(root, binary, *args, "--json", "."))
 
@@ -100,7 +100,16 @@ def callmap_paths(binary, root):
             if paths:
                 first.add(paths[0])
                 shortest.update(p for p in paths if len(p) == len(paths[0]))
-    return first, shortest
+    matched = set()
+    for stack in sorted(stacks):
+        via = [arg for fn in stack[1:-1] for arg in ("--via", fn)]
+        result = query("path", stack[0], stack[-1], "--indirect", "--exact", *via)
+        assert not result["limited"]
+        if result["routes"]:
+            assert len(result["routes"]) == 1
+            assert tuple(h["sym"]["name"] for h in result["routes"][0]) == stack
+            matched.add(stack)
+    return first, shortest, matched
 
 
 def endpoints(paths):
@@ -125,12 +134,14 @@ def compare(binary, clangd, root):
     traced = root.parent / "traced"
     positions = prepare(root, traced)
     stacks = observed(traced)
-    first, shortest = callmap_paths(binary, root)
+    first, shortest, matched = callmap_paths(binary, root, stacks)
     report = {
         "source": "https://zlib.net/zlib-1.4.tar.gz", "sha256": SHA256,
         "build": "MSVC Debug, CMake + Ninja, static zlib and test/infcover.c",
         "entries": ENTRIES, "targets": TARGETS, "pairs": len(ENTRIES) * len(TARGETS),
         "observed_pairs": len(endpoints(stacks)), "observed_stacks": sorted(stacks),
+        "checked_stacks": len(stacks), "matched_stacks": len(matched),
+        "unmatched": sorted(stacks - matched),
         "callmap_first": score(first, stacks),
         "callmap_equal_shortest_limit_5": score(shortest, stacks),
     }

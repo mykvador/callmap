@@ -8,6 +8,7 @@ import { access, label } from "./names.ts";
 import { tool } from "./icons.ts";
 import { playback, type Frame } from "./playback.ts";
 import { chooseBindings } from "./bindings.ts";
+import { stackBindings, stackInput } from "./stack.ts";
 import { binding, describe, report, type Traces } from "./traces.ts";
 import { download } from "./flow-export.ts";
 
@@ -27,6 +28,9 @@ export function pathView(
   const ids = [from, to];
   const mode = accessFilter();
   const query = new URLSearchParams(location.hash.split("?")[1]);
+  const exact = query.get("exact") === "1";
+  const frames = exact && query.get("via") ? query.get("via")!.split(",").map(Number) : [];
+  const lines = exact && query.has("lines") ? query.get("lines")!.split(",").map(Number) : [];
   const skipped = readIds(query.get("skip"), 64);
   const exclusions = h("div", { class: "exclusions" });
   let version = 0;
@@ -38,7 +42,7 @@ export function pathView(
     result.replaceChildren();
     run.disabled = !ids.every(Boolean);
   };
-  const stops = waypoints(query, reset);
+  const stops = waypoints(exact ? new URLSearchParams() : query, reset);
   const fields = ["From", "To"].map((name, i) => {
     const input = h("input", {
       type: "search",
@@ -128,11 +132,14 @@ export function pathView(
     action.textContent = show ? "Done" : "Edit";
   };
   settings.onclick = () => expand(settings.getAttribute("aria-expanded") !== "true");
-  const form = h(
+  function follow(hash: string) {
+    if (hash === location.hash) load();
+    else location.hash = hash;
+  }
+  const stack = stackInput(reset, follow);
+  const manual = h(
     "div",
-    { id: "path-form" },
-    h("div", { class: "eyebrow" }, "Call graph"),
-    h("h1", null, "Find a path"),
+    { class: "manual-path" },
     h("div", { class: "endpoints" }, fields[0].node, swap, fields[1].node),
     stops.tags,
     stops.editor,
@@ -146,6 +153,30 @@ export function pathView(
     ),
     exclusions,
   );
+  const heading = h("h1");
+  const toggle = h("button", { class: "add-stop", "aria-controls": "stack-input" });
+  const form = h(
+    "div",
+    { id: "path-form" },
+    h("div", { class: "eyebrow" }, "Call graph"),
+    h("div", { class: "path-heading" }, heading, toggle),
+    manual,
+    stack.panel,
+  );
+  function modeStack(enabled: boolean) {
+    stack.panel.hidden = !enabled;
+    manual.hidden = enabled;
+    toggle.setAttribute("aria-expanded", String(enabled));
+    toggle.textContent = enabled ? "Find a path" : "Paste stack";
+    heading.textContent = enabled ? "Check a stack" : "Find a path";
+  }
+  modeStack(exact);
+  toggle.onclick = () => {
+    stack.reset();
+    modeStack(!!stack.panel.hidden);
+    if (manual.hidden) stack.area.focus();
+    else fields[0].input.focus();
+  };
   const view = h("div", { class: "finder" }, settings, form, result);
   view.addEventListener("indexchange", (event) => {
     if (editing || !stops.editor.hidden) event.preventDefault();
@@ -159,8 +190,7 @@ export function pathView(
     if (mode.value !== "any") params.push("access=" + mode.value);
     const suffix = params.length ? "?" + params.join("&") : "";
     const hash = "#/path/" + ids.join("/") + "/" + Number(possible.checked) + suffix;
-    if (hash === location.hash) load();
-    else location.hash = hash;
+    follow(hash);
   };
   run.onclick = () => navigate(skipped.filter((id) => !ids.includes(id) && !stops.ids.includes(id)));
   const error = () => {
@@ -174,6 +204,12 @@ export function pathView(
     const stamp = ++version;
     run.disabled = true;
     try {
+      if (exact && (frames.length > 126 || frames.some((id) => !Number.isSafeInteger(id) || id <= 0))) {
+        throw new Error("Invalid stack");
+      }
+      if (lines.length && (lines.length !== frames.length + 2 || lines.some((n) => !Number.isSafeInteger(n) || n < 0))) {
+        throw new Error("Invalid stack lines");
+      }
       if (from && to) result.replaceChildren(h("p", null, "Following calls…"));
       await Promise.all([
         stops.load(),
@@ -190,7 +226,7 @@ export function pathView(
       }
       run.disabled = false;
       const [response, ignored] = await Promise.all([
-        api.routes(from, to, indirect, skipped, mode.value, stops.ids),
+        api.routes(from, to, indirect, skipped, mode.value, exact ? frames : stops.ids, exact),
         Promise.all(skipped.map((id) => api.brief(id).catch(() => null))),
       ]);
       if (stamp !== version || !view.isConnected) return;
@@ -206,7 +242,34 @@ export function pathView(
           ),
         ),
       );
-      const { routes, limited } = response;
+      const { routes, limited, mismatch } = response;
+      if (exact) {
+        if (routes.length) {
+          stack.populate(routes[0].map((hop) => hop.sym), lines);
+          if (lines.length && !query.has("binding")) {
+            const picks = stackBindings(routes[0], lines);
+            if (picks) query.set("binding", picks);
+          }
+        } else {
+          const symbols = await Promise.all([from, ...frames, to].map(api.brief));
+          if (stamp !== version || !view.isConnected) return;
+          stack.populate(symbols, lines);
+          const trace = "#/path/" + from + "/" + to + "/1";
+          const keepStops = frames.length > 0 && frames.length <= 8 && new Set([from, ...frames, to]).size === frames.length + 2;
+          const reason = mismatch
+            ? "No matching call at step " + (mismatch.at + 1) + " (" + mismatch.from + " → " + mismatch.to + ")."
+            : "This sequence is missing from the index.";
+          result.replaceChildren(
+            h("p", { class: "warn" }, reason + " Check the order, build target and callback arguments."),
+            h("div", { class: "options" },
+              keepStops ? h("button", { class: "add-stop", onclick: () => follow(trace + "?via=" + frames.join(",")) }, "Fill gaps between frames") : null,
+              h("button", { class: "add-stop", onclick: () => follow(trace) }, "Find a path between endpoints"),
+            ),
+          );
+          expand(true);
+          return;
+        }
+      }
       if (!routes.length) {
         result.replaceChildren(
           h(
@@ -250,11 +313,13 @@ export function pathView(
         const { hops, picker, selected } = chooseBindings(routes[active], query);
         const count = hops.length - 1;
         const unit = mode.select.hidden ? "call" : "step";
+        const different = (i: number) => i < count && lines[i] > 0 && lines[i] !== hops[i].line;
+        const check = hops.some((_, i) => different(i)) ? "Order matches" : "Stack matches";
         const summary = h(
           "h2",
           null,
           count === 0 ? "Same function" : count + " " + unit + (count === 1 ? "" : "s"),
-          h("small", null, hops.some((s) => s.via) ? "Possible path" : "Direct path"),
+          h("small", null, exact ? check : hops.some((s) => s.via) ? "Possible path" : "Direct path"),
         );
         function updateHash() {
           const hash = location.hash.split("?")[0] + (query.size ? "?" + query : "");
@@ -322,7 +387,7 @@ export function pathView(
               hop.access ? h("span", { class: "certainty" }, access(hop.access) || "calls") : null,
               stops.ids.includes(sym.id)
                 ? h("span", { class: "stop-label" }, "Via " + (stops.ids.indexOf(sym.id) + 1))
-                : i > 0 && i < count && skipped.length < 64
+                : !exact && i > 0 && i < count && skipped.length < 64
                   ? h(
                       "button",
                       {
@@ -346,6 +411,9 @@ export function pathView(
                 "Map ↗",
               ),
             ),
+            different(i)
+              ? h("small", { class: "stack-line" }, "Debugger line " + lines[i] + " differs from the selected call site.")
+              : null,
             hop.via
               ? h(
                   "details",
@@ -401,7 +469,14 @@ export function pathView(
           steps.append(step);
           return source;
         });
-        result.replaceChildren(tabs, summary, steps);
+        result.replaceChildren(tabs, summary);
+        if (exact) {
+          const text = hops.some((hop) => hop.via)
+            ? "Function order matches. Dashed steps depend on callback values at runtime."
+            : "Function order matches the index. Source lines show indexed calls.";
+          result.append(h("p", { class: "stack-note" }, text));
+        }
+        result.append(steps);
         if (limited)
           result.append(h("p", { class: "warn" }, "Search limit reached. There may be more alternatives."));
         const step = Number(query.get("step"));

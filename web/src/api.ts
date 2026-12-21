@@ -195,6 +195,8 @@ export const symbol = (id: number): Promise<Neighborhood> => symbols.get(id, () 
 export const file = (id: number): Promise<FileView> => files.get(id, () => get(`file?id=${id}`));
 export const search = (q: string, kind: string = ""): Promise<Hit[]> =>
   get(`search?q=${encodeURIComponent(q)}&limit=40&kind=${kind}`);
+export const frameCandidates = (names: string[]): Promise<Hit[]> =>
+  get("frames?names=" + names.join(","));
 export const brief = (id: number): Promise<Sym> => get("brief?id=" + id);
 export const routes = (
   from: number,
@@ -203,9 +205,10 @@ export const routes = (
   avoid: number[],
   access: string,
   via: number[],
-): Promise<{ routes: Hop[][]; limited: boolean }> =>
+  exact = false,
+): Promise<{ routes: Hop[][]; limited: boolean; mismatch?: { at: number; from: string; to: string } }> =>
   get(
-    `paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=5&access=${access}&avoid=${avoid.join(",")}&via=${via.join(",")}`,
+    `paths?from=${from}&to=${to}&indirect=${Number(pointers)}&limit=5&access=${access}&avoid=${avoid.join(",")}&via=${via.join(",")}&exact=${Number(exact)}`,
   );
 export const impact = (
   id: number,

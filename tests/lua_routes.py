@@ -78,13 +78,15 @@ def observe(root, traced):
     return sorted(observed), pairs
 
 
-def compare(root, binary, pairs, jobs):
+def compare(root, binary, pairs, jobs, verify):
     def query(*args):
         return json.loads(run(root, binary, *args, "--json", "."))
 
     index = query("index", "--target", "lua", "-j", str(jobs))
     assert index["units"] == 33 and not index["broken"] and not index["failed"]
     cases = []
+    missing = []
+    checked = 0
     for (src, dst), observed in sorted(pairs.items()):
         result = query("path", src, dst, "--limit", "5", "--indirect")
         assert not result["limited"]
@@ -92,12 +94,25 @@ def compare(root, binary, pairs, jobs):
             tuple(h["sym"]["name"] + "@" + (h["sym"]["path"] or "") for h in route)
             for route in result["routes"]
         ]
+        if verify:
+            for path in sorted(observed):
+                via = [arg for fn in path[1:-1] for arg in ("--via", fn)]
+                exact = query("path", src, dst, "--indirect", "--exact", *via)
+                assert not exact["limited"]
+                checked += 1
+                if not exact["routes"]:
+                    missing.append({"path": path, "mismatch": exact["mismatch"]})
+                else:
+                    assert len(exact["routes"]) == 1
+                    assert tuple(h["sym"]["name"] + "@" + (h["sym"]["path"] or "")
+                                 for h in exact["routes"][0]) == path
         cases.append({
             "from": src, "to": dst, "first": routes[0] if routes else None,
             "first_matches": bool(routes and routes[0] in observed),
             "any_matches": any(r in observed for r in routes),
         })
     return {
+        "checked_stacks": checked, "matched_stacks": checked - len(missing), "unmatched": missing,
         "pairs": len(cases), "reachable": sum(c["first"] is not None for c in cases),
         "first_matches": sum(c["first_matches"] for c in cases),
         "any_matches": sum(c["any_matches"] for c in cases), "cases": cases,
@@ -129,9 +144,9 @@ def main():
         }
         for key, binary in (("baseline", args.baseline), ("current", args.callmap)):
             if binary is not None:
-                report[key] = score = compare(root, binary.resolve(), pairs, args.jobs)
+                report[key] = score = compare(root, binary.resolve(), pairs, args.jobs, key == "current")
                 (root / ".callmap").rename(root.parent / key)
-                print(key, {k: v for k, v in score.items() if k != "cases"}, flush=True)
+                print(key, {k: v for k, v in score.items() if k not in ("cases", "unmatched")}, flush=True)
     args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
 
 

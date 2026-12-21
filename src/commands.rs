@@ -65,8 +65,17 @@ pub enum Request {
         limit: u8,
         #[arg(long, help = "Omit a function from the search (repeatable)")]
         avoid: Vec<String>,
-        #[arg(long, help = "Visit a function along the way (up to 8 in order)")]
+        #[arg(
+            long,
+            help = "Visit a function along the way (up to 8, or 126 with --exact)"
+        )]
         via: Vec<String>,
+        #[arg(
+            long,
+            conflicts_with_all = ["avoid", "access", "limit"],
+            help = "Require adjacent calls in the supplied function sequence"
+        )]
+        exact: bool,
     },
     #[command(about = "List users of a function, field or global and their callers")]
     Impact {
@@ -153,11 +162,13 @@ impl Request {
                 limit,
                 avoid,
                 via,
+                exact,
                 ..
             } => {
                 let function = |s: &str| q.select(s, &[Kind::Function]).map(|s| s.id);
-                if via.len() > 8 {
-                    return Err("use up to 8 intermediate functions".into());
+                let max = PathOptions::max_via(*exact);
+                if via.len() > max {
+                    return Err(format!("use up to {max} intermediate functions").into());
                 }
                 let functions = |items: &[String]| {
                     items
@@ -173,8 +184,13 @@ impl Request {
                 let routes = q
                     .paths(
                         function(from)?,
-                        target(to, *access)?,
+                        if *exact {
+                            function(to)?
+                        } else {
+                            target(to, *access)?
+                        },
                         PathOptions {
+                            exact: *exact,
                             indirect: *indirect,
                             limit: *limit as usize,
                             avoid: omitted,

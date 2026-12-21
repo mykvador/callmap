@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { binding, describe, report } from "../web/src/traces.ts";
+import { matchFrame, readStack, stackBindings } from "../web/src/stack.ts";
 import { chooseBindings } from "../web/src/bindings.ts";
 import { matches } from "../web/src/find.ts";
 
@@ -85,4 +86,49 @@ test("source search treats C operators literally and uses UTF-16 offsets", () =>
   ]);
   assert.equal(matches(source, "p->A[0]++", true).length, 1);
   assert.deepEqual(matches(source, "", true), []);
+});
+
+test("debugger frames keep call lines, repeated functions and numbered order", () => {
+  const gdb = '#0  tick (msg="at error.c:10")\n#1  0x1F in tick (n=2) at event.c:30\n#2 main () at main.c:45';
+  const frames = readStack(gdb);
+  assert.deepEqual(frames.map((f) => f.name), ["main", "tick", "tick"]);
+  assert.deepEqual(frames.map((f) => f.line), [45, 30, undefined]);
+  assert.deepEqual(readStack(gdb.split("\n").reverse().join("\n")), frames);
+  assert.equal(readStack(gdb, "caller")[0].name, "tick");
+  const lldb = "* frame #0: 0xa app\x60tick(p=0x03) + 34 at C:\\Test\\EVENT.C:10:3\nframe #1: 0x2 app\x60main + 5";
+  const callee = readStack(lldb)[1];
+  assert.equal(callee.line, 10);
+  assert.equal(matchFrame(callee, [tick]), tick);
+  assert.deepEqual(readStack("main -> tick → tick").map((f) => f.name), ["main", "tick", "tick"]);
+  assert.deepEqual(readStack("tick\nmain", "callee").map((f) => f.name), ["main", "tick"]);
+  assert.equal(readStack("app!main+0x10\ntick () from /opt/libc.so")[0].name, "main");
+});
+
+test("stack input rejects malformed or incomplete frames before a lookup", () => {
+  for (const input of ["main", "main → → tick", "->main->tick", "main->tick->", "main\ntick@",
+                       "main\n??", "#0 tick\n#2 main", "#0 tick\n#0 main", "#0 tick\nmain",
+                       "main\ntick (", "main\ntick 12", "main\ntick(foo) x", "a\n".repeat(129)]) {
+    assert.throws(() => readStack(input), Error, input);
+  }
+  assert.equal(readStack("tick\n".repeat(128)).length, 128);
+});
+
+test("frame lookup demands a unique case-sensitive function, using the most specific path", () => {
+  const other = { ...tick, id: 8, path: "lib/event.c" };
+  const results = [tick, other, { ...tick, kind: "global" }, { ...tick, name: "Tick" }];
+  assert.throws(() => matchFrame({ name: "tick" }, results), /tick@event.c.*tick@lib\/event.c/);
+  assert.throws(() => matchFrame({ name: "tick", file: "event.c" }, results), /Several/);
+  assert.throws(() => matchFrame({ name: "TICK" }, results), /No indexed/);
+  assert.throws(() => matchFrame(readStack("main -> tick@other/event.c")[1], results), /No indexed/);
+  assert.equal(matchFrame(readStack("main\ntick@event.c")[1], results), tick);
+  assert.equal(matchFrame(readStack("main\ntick@lib/event.c")[1], results), other);
+  assert.equal(matchFrame(readStack("main\ntick () at /src/lib/event.c:9")[1], results), other);
+});
+
+test("debug line hints choose a direct site or its callback binding without guessing", () => {
+  const first = { sym: main, line: 14, bindings: [{ at: 0, line: 27 }] };
+  const second = { sym: tick, line: 22, bindings: [{ at: 0, line: 32 }] };
+  assert.equal(stackBindings([first, second], [27, 22]), "0.1");
+  assert.equal(stackBindings([first, second], [32, 22]), "1.1");
+  assert.equal(stackBindings([first, second], [71, 27]), "");
 });

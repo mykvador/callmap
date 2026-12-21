@@ -86,12 +86,12 @@ def check_routes(page, url):
     page.get_by_label("Access type").select_option("write")
     page.get_by_role("button", name="Add stop").click()
     choose(page, "via", "dispatch")
-    page.locator(".finder .primary").click()
+    page.get_by_role("button", name="Trace path", exact=True).click()
     expect(page.locator(".journey")).to_contain_text("No path through")
     page.get_by_role("button", name="Remove dispatch").click()
     page.get_by_role("button", name="Add stop").click()
     choose(page, "via", "device_open")
-    page.locator(".finder .primary").click()
+    page.get_by_role("button", name="Trace path", exact=True).click()
     expect(page.locator(".stop-label")).to_have_text("Via 1")
     assert "via=" in page.url
     page.reload()
@@ -122,13 +122,49 @@ def check_routes(page, url):
     expect(page.locator(".row.at")).to_contain_text("main(void)")
 
 
+def check_stack(page, url):
+    page.set_viewport_size({"width": 1320, "height": 820})
+    page.goto(url + "#/")
+    page.locator("#trace").click()
+    page.get_by_role("button", name="Paste stack").click()
+    text = page.get_by_label("Call stack", exact=True)
+    check = page.get_by_role("button", name="Check stack", exact=True)
+    requests = []
+    page.on("request", lambda request: requests.append(request.url))
+    text.fill("#0 on_event (event=secret_123)\n#1 dispatch (event=7)\n#2 main ()")
+    text.press("Control+Enter")
+    expect(page.locator(".journey h2")).to_contain_text("Stack matches")
+    expect(page.locator(".journey .inspect b")).to_have_text(["main", "dispatch", "on_event"])
+    assert "exact=1" in page.url
+    assert "secret_123" not in page.url and all("secret_123" not in url for url in requests)
+    if url.startswith("http"):
+        names = [url for url in requests if "/api/frames?" in url]
+        assert len(names) == 1 and names[0].endswith("names=main,dispatch,on_event"), names
+    page.reload()
+    expect(page.locator(".journey .inspect")).to_have_count(3)
+    assert "secret_123" not in text.input_value()
+    text.fill("main -> on_event")
+    check.click()
+    expect(page.locator(".journey .warn")).to_be_visible()
+    expect(page.locator(".journey .inspect")).to_have_count(0)
+    page.get_by_role("button", name="Find a path between endpoints").click()
+    expect(page.locator(".journey .inspect")).to_have_count(3)
+    assert "exact=1" not in page.url
+    page.get_by_role("button", name="Paste stack").click()
+    text.fill("main -> missing_from_index")
+    check.click()
+    expect(page.locator(".stack-input .warn")).to_contain_text("missing_from_index")
+    page.set_viewport_size({"width": 375, "height": 812})
+    assert page.locator("body").evaluate("e => e.scrollWidth <= innerWidth")
+
+
 def check_direct_sites(page, url):
     page.set_viewport_size({"width": 1320, "height": 820})
     page.goto(url + "#/")
     page.locator("#trace").click()
     choose(page, "endpoint-0", "batch")
     choose(page, "endpoint-1", "consume")
-    page.locator(".finder .primary").click()
+    page.get_by_role("button", name="Trace path", exact=True).click()
     picker = page.get_by_label("Call site for batch")
     expect(picker.locator("option")).to_have_count(3)
     expect(page.locator(".row.at")).to_contain_text("consume(10)")
@@ -147,6 +183,33 @@ def check_direct_sites(page, url):
     assert page.locator("body").evaluate("e => e.scrollWidth <= innerWidth")
     picker.select_option("0")
     assert "binding=" not in page.url
+    page.set_viewport_size({"width": 1320, "height": 820})
+    page.get_by_role("button", name="Paste stack").click()
+    page.get_by_label("Call stack", exact=True).fill("#0 consume (n=20)\n#1 batch () at batch.c:4")
+    page.get_by_role("button", name="Check stack", exact=True).click()
+    expect(page.locator(".row.at")).to_contain_text("consume(20)")
+    assert "binding=0.1" in page.url
+    area = page.get_by_label("Call stack", exact=True)
+    page.reload()
+    expect(page.locator(".row.at")).to_contain_text("consume(20)")
+    assert "batch@batch.c:4" in area.input_value()
+    area.fill("#0 consume (n=20)\n#1 batch () at batch.c:40")
+    area.press("Control+Enter")
+    expect(page.locator(".journey h2")).to_contain_text("Order matches")
+    expect(page.locator(".stack-line")).to_contain_text("Debugger line 40")
+    area.fill("start_job -> batch -> consume")
+    area.press("Control+Enter")
+    expect(page.locator(".journey .warn")).to_contain_text("start_job → batch")
+    page.get_by_role("button", name="Fill gaps between frames").click()
+    expect(page.locator(".journey .inspect b")).to_have_text(["start_job", "run_job", "batch", "consume"])
+    page.get_by_role("button", name="Paste stack").click()
+    area.fill("entry44 -> local_run")
+    area.press("Control+Enter")
+    expect(page.locator(".stack-input .warn")).to_contain_text("Several functions")
+    area.fill("entry44 -> local_run@extra44.c")
+    area.press("Control+Enter")
+    expect(page.locator(".journey .inspect b")).to_have_text(["entry44", "local_run"])
+    expect(page.locator(".row.at")).to_contain_text("entry44")
 
 
 def check_watch(page, url, root):
@@ -205,6 +268,7 @@ def test(browser, url, root=None):
         page.on("request", lambda req: errors.append(req.url) if req.url.startswith("http") else None)
     try:
         check_routes(page, url)
+        check_stack(page, url)
         if root:
             check_direct_sites(page, url)
             check_watch(page, url, root)
@@ -225,9 +289,10 @@ def main():
         (root / "batch.c").write_text(
             "void consume(int n) {}\nvoid batch(void) {\n"
             "    consume(10);\n    consume(20);\n    consume(30);\n}\n"
+            "void run_job(void) { batch(); }\nvoid start_job(void) { run_job(); }\n"
         )
-        for i in range(16):
-            (root / f"extra{i}.c").write_text(f"int extra{i};\n")
+        for i in range(45):
+            (root / f"extra{i}.c").write_text(f"static void local_run(void) {{}}\nvoid entry{i}(void) {{ local_run(); }}\n")
         browser = playwright.chromium.launch(channel="chrome")
         with serve(args.binary.resolve(), root) as url:
             test(browser, url, root)

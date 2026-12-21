@@ -47,6 +47,7 @@ export function chooseBindings(route: Hop[], query: URLSearchParams) {
     select.onchange = () => {
       const n = Number(select.value);
       const at = entries[n - 1]?.at ?? initial;
+      query.delete("lines");
       if (n) selected.set(index, n);
       else selected.delete(index);
       writeSelection();

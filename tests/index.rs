@@ -798,6 +798,63 @@ fn upgrading_keeps_bookmarks_and_refuses_to_overwrite_a_newer_index() {
 }
 
 #[test]
+fn exact_paths_preserve_recursion_and_validate_the_callback_chain() {
+    let root = copy_fixture("dispatch", "exact");
+    std::fs::write(
+        root.join("recur.c"),
+        "void leaf(void) {}\nvoid recur(int n) { if (n) recur(n - 1); else leaf(); }\n",
+    )
+    .unwrap();
+    index(&root);
+    let query = |from: &str, to: &str, via: &[&str]| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_callmap"));
+        command.args(["path", from, to, "--indirect", "--exact", "--json"]);
+        for name in via {
+            command.args(["--via", name]);
+        }
+        let result = command.arg(&root).output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()
+    };
+    assert_eq!(query("nested", "tick", &[])["mismatch"]["at"], 0);
+    assert_eq!(
+        query("nested", "tick", &["direct"])["routes"][0][1]["sym"]["name"],
+        "direct"
+    );
+    let valid = query("forwarded", "wake", &["forward", "invoke"]);
+    assert_eq!(
+        valid["routes"][0][2]["evidence"].as_array().unwrap().len(),
+        2
+    );
+    let invalid = query("first", "stop", &["invoke"]);
+    assert_eq!(invalid["routes"], serde_json::json!([]));
+    assert_eq!(
+        invalid["mismatch"],
+        serde_json::json!({"at":0, "from":"first", "to":"invoke"})
+    );
+    assert_eq!(
+        query("recur", "recur", &[])["routes"][0]
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    assert_eq!(
+        query("recur", "leaf", &["recur"; 126])["routes"][0]
+            .as_array()
+            .unwrap()
+            .len(),
+        128
+    );
+    assert_eq!(query("leaf", "leaf", &[])["mismatch"]["at"], 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn callback_paths_follow_arguments_from_the_same_caller() {
     let root = copy_fixture("devices", "callback-context");
     std::fs::write(

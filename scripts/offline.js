@@ -9,6 +9,13 @@ export async function get(path) {
   const mode = Number(q.get("indirect"));
   const query = (q.get("q") || "").trim().toLowerCase();
   if (endpoint === "brief") return snapshot["symbol?id=" + id].symbol;
+  if (endpoint === "frames") {
+    const names = new Set(q.get("names").split(","));
+    return Object.keys(snapshot)
+      .filter((key) => key.startsWith("symbol?id="))
+      .map((key) => snapshot[key].symbol)
+      .filter((s) => s.kind === "function" && names.has(s.name));
+  }
   if (endpoint === "search") {
     const needle = query.replace(/::|->/g, ".");
     return Object.keys(snapshot)
@@ -55,6 +62,10 @@ export async function get(path) {
     const skip = new Set((q.get("avoid") || "").split(",").map(Number));
     const via = (q.get("via") || "").split(",").filter(Boolean).map(Number);
     const routes = (snapshot[key]?.routes || []).filter((path) => {
+      if (q.get("exact") === "1") {
+        const ids = [Number(q.get("from")), ...via, Number(q.get("to"))];
+        return path.length === ids.length && path.every((hop, i) => hop.sym.id === ids[i]);
+      }
       let next = 0;
       for (const hop of path) {
         if (skip.has(hop.sym.id)) return false;

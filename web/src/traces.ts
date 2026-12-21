@@ -28,7 +28,9 @@ export function describe(path: Hop[], hash: string): Trace {
   const distance = path.length - 1;
   const notes = [distance + (distance === 1 ? " step" : " steps")];
   if (path.some((hop) => hop.via)) notes.push("possible");
-  if (options.has("via")) {
+  if (options.get("exact") === "1") {
+    notes.push("stack");
+  } else if (options.has("via")) {
     const stops = options
       .get("via")!
       .split(",")

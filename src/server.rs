@@ -239,6 +239,17 @@ fn api(
             let hits = names.search(q.get("q").map_or("", String::as_str), limit, kinds);
             Ok(Some(to_json(&hits)?))
         }
+        "frames" => {
+            let Some(names) = q.get("names") else {
+                return Ok(None);
+            };
+            let names: Vec<_> = names.split(',').collect();
+            if names.len() > 128 || names.iter().any(|s| s.is_empty()) {
+                return Ok(None);
+            }
+            let hits = query.frame_candidates(&names).map_err(|e| e.to_string())?;
+            Ok(Some(to_json(&hits)?))
+        }
         "paths" => {
             let (Some(from), Some(to)) = (id("from"), id("to")) else {
                 return Ok(None);
@@ -252,7 +263,9 @@ fn api(
                     .map(|s| s.parse::<i64>().ok())
                     .collect::<Option<Vec<_>>>()
             };
-            let (Some(avoid), Some(via)) = (ids("avoid", 64), ids("via", 9)) else {
+            let exact = id("exact") == Some(1);
+            let max = PathOptions::max_via(exact);
+            let (Some(avoid), Some(via)) = (ids("avoid", 64), ids("via", max + 1)) else {
                 return Ok(None);
             };
             query
@@ -261,6 +274,7 @@ fn api(
                     to,
                     PathOptions {
                         indirect: id("indirect") == Some(1),
+                        exact,
                         limit: id("limit").unwrap_or(3).clamp(1, 5) as usize,
                         avoid,
                         via,

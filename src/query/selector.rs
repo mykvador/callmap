@@ -19,6 +19,25 @@ impl Sym {
 }
 
 impl Query<'_> {
+    pub fn frame_candidates(&self, names: &[&str]) -> crate::db::Result<Vec<Sym>> {
+        let mut st = self.conn.prepare_cached(
+            "SELECT s.id FROM symbols s LEFT JOIN files f ON f.id=s.file
+             WHERE s.kind=?1 AND s.name IN (SELECT value FROM json_each(?2))
+             ORDER BY s.name, f.path, s.line, s.id",
+        )?;
+        let mut rows = st.query(rusqlite::params![
+            Kind::Function as u8,
+            serde_json::to_string(names).unwrap()
+        ])?;
+        let mut matches = Vec::new();
+        while let Some(row) = rows.next()? {
+            if let Some(sym) = self.sym(row.get(0)?)? {
+                matches.push(sym);
+            }
+        }
+        Ok(matches)
+    }
+
     pub fn select(&self, selector: &str, kinds: &[Kind]) -> Result<Sym, String> {
         let selector = selector.trim();
         let get = |id| self.sym(id).map_err(|e| e.to_string());

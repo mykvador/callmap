@@ -495,13 +495,14 @@ pub fn track_changes(conn: &Connection) -> Result<()> {
         "CREATE TEMP TRIGGER count_added_symbols AFTER INSERT ON main.symbols
          BEGIN
              UPDATE meta SET value=value+1 WHERE key='symbol_count';
+             INSERT OR IGNORE INTO touched VALUES (new.id);
          END;
          CREATE TEMP TRIGGER count_removed_symbols AFTER DELETE ON main.symbols
          BEGIN
              UPDATE meta SET value=value-1 WHERE key='symbol_count';
          END;
-         CREATE TEMP TRIGGER unplaced AFTER UPDATE OF file ON main.symbols
-         WHEN old.file IS NOT NULL AND new.file IS NULL
+         CREATE TEMP TRIGGER changed_location AFTER UPDATE OF file,line,start ON main.symbols
+         WHEN old.file IS NOT new.file OR old.line IS NOT new.line OR old.start IS NOT new.start
          BEGIN
              INSERT OR IGNORE INTO placed VALUES (new.id);
          END;",

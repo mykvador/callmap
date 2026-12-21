@@ -62,6 +62,78 @@ const CALL_VIA: u8 = 2;
 const HOLDS: u8 = 3;
 
 #[test]
+fn forward_declarations_keep_their_location_after_an_edit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    for name in ["origin.h", "common.h", "third.h"] {
+        std::fs::write(root.join(name), "#pragma once\nstruct handle;\n").unwrap();
+    }
+    std::fs::write(
+        root.join("a.c"),
+        "#include \"origin.h\"\n#include \"common.h\"\nstruct handle *a;\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("b.c"),
+        "#include \"common.h\"\n#include \"third.h\"\nstruct handle *b;\n",
+    )
+    .unwrap();
+    let main = root.join("c.c");
+    let source = "#include \"common.h\"\nstruct handle *c;\n";
+    let locations = || {
+        index(root);
+        Connection::open(root.join(".callmap/index.db"))
+            .unwrap()
+            .prepare(
+                "SELECT s.usr, f.path, s.start FROM symbols s JOIN files f ON f.id=s.file
+                      WHERE s.name='handle' ORDER BY s.usr",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    std::fs::write(&main, source).unwrap();
+    let clean = locations();
+    assert_eq!(clean.len(), 2);
+    std::fs::write(&main, format!("{source}\n")).unwrap();
+    assert_eq!(clean, locations());
+}
+
+#[test]
+fn unused_unnamed_parameters_do_not_accumulate_after_an_edit() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let main = root.join("main.c");
+    std::fs::write(root.join("side.c"), "void side(void) {}\n").unwrap();
+    let source = "int process(int, int);\nint enter(void) {return process(1,2);}\n";
+    std::fs::write(&main, source).unwrap();
+    let symbols = || {
+        index(root);
+        Connection::open(root.join(".callmap/index.db"))
+            .unwrap()
+            .prepare("SELECT usr FROM symbols ORDER BY usr")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let clean = symbols();
+    for i in 1..=3 {
+        std::fs::write(&main, format!("{source}{}", " ".repeat(i))).unwrap();
+        assert_eq!(clean, symbols());
+    }
+}
+
+#[test]
 fn parameter_spelling_follows_the_local_declaration() {
     let root = copy_fixture("devices", "param-spelling");
     std::fs::write(

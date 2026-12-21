@@ -1,5 +1,6 @@
 import argparse
 from collections import Counter
+from contextlib import closing
 import json
 import sqlite3
 import statistics
@@ -20,7 +21,7 @@ def run(binary, root, *args):
 
 
 def sample_sites(root, sample, length=None):
-    with sqlite3.connect(root / ".callmap/index.db") as conn:
+    with closing(sqlite3.connect(root / ".callmap/index.db")) as conn:
         return conn.execute(
             "SELECT o.rowid FROM occurrences o JOIN units u ON o.unit=u.id "
             "WHERE u.file=? AND o.start<? AND o.file=(SELECT id FROM files WHERE path=?) "
@@ -29,7 +30,7 @@ def sample_sites(root, sample, length=None):
         ).fetchall()
 
 
-def live_edits(binary, root, sample, database=None):
+def live_edits(binary, root, sample, database=None, preview_seconds=0):
     baseline = sample_sites(root, sample)
     started = time.monotonic()
     original = sample.read_bytes()
@@ -56,6 +57,17 @@ def live_edits(binary, root, sample, database=None):
         overview = get("overview")
         overview_seconds = time.monotonic() - started
         assert not overview["broken"]
+        preview = {}
+        if preview_seconds:
+            with closing(sqlite3.connect(root / ".callmap/index.db")) as conn:
+                file_id, = conn.execute("SELECT id FROM files WHERE path=?", (str(sample),)).fetchone()
+            started = time.monotonic()
+            view = get(f"file?id={file_id}")
+            assert not view["stale"] and view["text"].encode() == original
+            preview["open_file_seconds"] = round(time.monotonic() - started, 4)
+            time.sleep(preview_seconds)
+            preview["reading_seconds"] = preview_seconds
+            assert get("revision") == revision
         edits = []
         revisions = []
         searches = []
@@ -90,6 +102,7 @@ def live_edits(binary, root, sample, database=None):
             print("Stable original sites", len(set(final) & set(baseline)), "of", len(baseline),
                   "remaining", len(final), flush=True)
         return {
+            **preview,
             "same_ids": final == baseline,
             "unchanged_sites": len(baseline),
             "startup_seconds": round(startup, 4),
@@ -163,7 +176,7 @@ def benchmark(binary, root):
     access = run(binary, root, "path", start, "file.f_pos@include/linux/fs.h", "--access", "write")["routes"][0]
     assert len(access) == 2 and access[0]["access"] & 16
     assert access[0]["line"] == writer["site"]["line"]
-    with sqlite3.connect(root / ".callmap/index.db") as conn:
+    with closing(sqlite3.connect(root / ".callmap/index.db")) as conn:
         for table in ("symbols", "edges"):
             count, = conn.execute(f"SELECT count(*) FROM {table}").fetchone()
             assert count == restored[table], (table, count, restored[table])
@@ -205,7 +218,7 @@ def check_write_path(binary, root):
 
 
 def unit_facts(root, sample):
-    with sqlite3.connect(root / ".callmap/index.db") as conn:
+    with closing(sqlite3.connect(root / ".callmap/index.db")) as conn:
         sites = conn.execute("""
             SELECT substr(f.path,?),o.start,o.line,s.name,s.usr,o.role,c.name,r.name,o.element
             FROM occurrences o JOIN units u ON u.id=o.unit JOIN files f ON f.id=o.file
@@ -257,6 +270,8 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("root", type=Path)
     parser.add_argument("output", type=Path)
+    parser.add_argument("--preview", action="store_true",
+                        help="also measure edits after opening the source for two seconds")
     args = parser.parse_args()
     binary, root = args.binary.resolve(), args.root.resolve()
     with tempfile.TemporaryDirectory(dir=root.parent) as scratch:
@@ -266,6 +281,11 @@ if __name__ == "__main__":
     summary["watch"] = live_edits(binary, root, root / "kernel/fork.c")
     args.output.write_text(json.dumps(summary, indent=2) + "\n")
     assert summary["watch"]["same_ids"]
+    if args.preview:
+        preview = live_edits(binary, root, root / "kernel/fork.c", preview_seconds=2)
+        assert preview["same_ids"]
+        summary["watch_after_open"] = preview
+        args.output.write_text(json.dumps(summary, indent=2) + "\n")
     final = run(binary, root, "index")
     assert final["parsed"] == 0
     for key in ("symbols", "references", "edges", "broken"):

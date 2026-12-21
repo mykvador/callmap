@@ -2,6 +2,7 @@ use std::ffi::CString;
 use std::path::{Path, PathBuf};
 
 use clang_sys::*;
+#[cfg(not(unix))]
 use tempfile::NamedTempFile;
 
 use super::{Index, Library, Tu};
@@ -90,7 +91,7 @@ impl HeaderCache {
     #[cfg(test)]
     pub fn wait(&mut self) -> Option<PathBuf> {
         self.collect();
-        self.ready.as_ref().map(|p| p.header.path().to_owned())
+        self.ready.as_ref().map(|p| p.path().to_owned())
     }
 }
 
@@ -98,12 +99,19 @@ struct Preamble {
     file: PathBuf,
     args: Vec<String>,
     prefix: Vec<u8>,
-    #[cfg(windows)]
+    #[cfg(any(unix, windows))]
     _cleanup: std::fs::File,
+    #[cfg(unix)]
+    header: PathBuf,
+    #[cfg(not(unix))]
     header: NamedTempFile,
 }
 
 impl Preamble {
+    fn path(&self) -> &Path {
+        self.header.as_ref()
+    }
+
     fn matches(&self, file: &Path, args: &[String], source: &[u8]) -> bool {
         self.file == file && self.args == args && source.starts_with(&self.prefix)
     }
@@ -135,6 +143,22 @@ impl Preamble {
         if rc != CXSaveError_None {
             return None;
         }
+        #[cfg(unix)]
+        let (header, cleanup) = {
+            use std::os::fd::AsRawFd;
+            let file = std::fs::File::open(header.path()).ok()?;
+            let dir = if cfg!(target_os = "linux") {
+                "/proc/self/fd"
+            } else {
+                "/dev/fd"
+            };
+            let path = Path::new(dir).join(file.as_raw_fd().to_string());
+            header.close().ok()?;
+            if !path.exists() {
+                return None;
+            }
+            (path, file)
+        };
         #[cfg(windows)]
         let cleanup = {
             use std::os::windows::fs::OpenOptionsExt;
@@ -146,7 +170,7 @@ impl Preamble {
                 .ok()?
         };
         Some(Self {
-            #[cfg(windows)]
+            #[cfg(any(unix, windows))]
             _cleanup: cleanup,
             file: file.to_path_buf(),
             args: args.to_vec(),
@@ -159,7 +183,7 @@ impl Preamble {
         let mut flags = args.to_vec();
         flags.extend([
             "-include-pch".into(),
-            self.header.path().to_str()?.into(),
+            self.path().to_str()?.into(),
             "-Xclang".into(),
             format!("-preamble-bytes={},1", self.prefix.len()),
         ]);

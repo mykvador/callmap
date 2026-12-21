@@ -58,6 +58,7 @@ jobs:
         run: cargo test --locked
       - run: cargo build --locked --release
       - name: Package and test without LIBCLANG_PATH
+        if: runner.os != 'Windows'
         run: python scripts/package.py target/release/callmap${{ matrix.exe }} vendor vendor callmap-${{ matrix.name }}
       - name: Compare routes with compiled C output
         if: runner.os != 'Windows'
@@ -74,7 +75,7 @@ jobs:
           tar -xzf callmap-linux-x64.tar.gz -C portable
           python tests/builds.py portable/callmap/bin/callmap make cmake
           python tests/browser.py portable/callmap/bin/callmap callmap-demo.html
-      - name: Check MSVC compilation commands
+      - name: Package the Windows runtime and check MSVC compilation commands
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
@@ -83,8 +84,12 @@ jobs:
           $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
           Import-Module "$vs\Common7\Tools\Microsoft.VisualStudio.DevShell.dll"
           Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64 -no_logo'
+          $crt = Join-Path $env:VCToolsRedistDir 'x64\Microsoft.VC143.CRT'
+          python scripts/package.py target/release/callmap.exe vendor vendor callmap-windows-x64 --msvc-redist $crt
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           Expand-Archive -LiteralPath callmap-windows-x64.zip -DestinationPath portable
           python tests/builds.py portable/callmap/bin/callmap.exe cmake
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           python scripts/compare.py portable/callmap/bin/callmap.exe --cc cl --check
       - uses: actions/upload-artifact@v4
         with:

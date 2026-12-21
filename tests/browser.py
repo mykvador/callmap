@@ -122,6 +122,33 @@ def check_routes(page, url):
     expect(page.locator(".row.at")).to_contain_text("main(void)")
 
 
+def check_direct_sites(page, url):
+    page.set_viewport_size({"width": 1320, "height": 820})
+    page.goto(url + "#/")
+    page.locator("#trace").click()
+    choose(page, "endpoint-0", "batch")
+    choose(page, "endpoint-1", "consume")
+    page.locator(".finder .primary").click()
+    picker = page.get_by_label("Call site for batch")
+    expect(picker.locator("option")).to_have_count(3)
+    expect(page.locator(".row.at")).to_contain_text("consume(10)")
+    picker.select_option("2")
+    expect(page.locator(".row.at")).to_contain_text("consume(30)")
+    assert "binding=0.2" in page.url
+    page.reload()
+    expect(picker).to_have_value("2")
+    expect(page.locator(".row.at")).to_contain_text("consume(30)")
+    with page.expect_download() as event:
+        page.get_by_title("Download path as Markdown").click()
+    report = event.value.path().read_text(encoding="utf8")
+    assert "batch.c:5" in report and "3 direct call sites" in report
+    page.set_viewport_size({"width": 375, "height": 812})
+    expect(picker).to_be_visible()
+    assert page.locator("body").evaluate("e => e.scrollWidth <= innerWidth")
+    picker.select_option("0")
+    assert "binding=" not in page.url
+
+
 def check_watch(page, url, root):
     page.set_viewport_size({"width": 1320, "height": 820})
     page.goto(url + "#/")
@@ -179,6 +206,7 @@ def test(browser, url, root=None):
     try:
         check_routes(page, url)
         if root:
+            check_direct_sites(page, url)
             check_watch(page, url, root)
         assert not errors, errors
     finally:
@@ -194,6 +222,10 @@ def main():
         root = Path(tmp) / "devices"
         fixture = Path(__file__).resolve().parent / "fixtures/devices"
         shutil.copytree(fixture, root, ignore=shutil.ignore_patterns(".callmap"))
+        (root / "batch.c").write_text(
+            "void consume(int n) {}\nvoid batch(void) {\n"
+            "    consume(10);\n    consume(20);\n    consume(30);\n}\n"
+        )
         for i in range(16):
             (root / f"extra{i}.c").write_text(f"int extra{i};\n")
         browser = playwright.chromium.launch(channel="chrome")

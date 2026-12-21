@@ -76,9 +76,8 @@ export function report(path: Hop[]) {
     lines.push(i + 1 + ". " + symbol(hop) + action + " at " + place);
     if (hop.bindings?.length) {
       const total = hop.bindings.length + 1;
-      lines.push(
-        "   - Showing one of " + (hop.more_bindings ? "at least " : "") + total + " possible call sites.",
-      );
+      const count = (hop.more_bindings ? "at least " : "") + total;
+      lines.push("   - Showing one of " + count + (hop.via ? " possible call sites." : " direct call sites."));
     }
     for (const e of hop.evidence ?? []) {
       lines.push(

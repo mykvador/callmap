@@ -230,6 +230,7 @@
   .playback .tool { min-width: 36px; min-height: 36px }
 }
 
+.journey li > .binding-picker { margin: 7px 0 0; font: 500 12px var(--sans) }
 .binding-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; margin: 10px 0; color: var(--ink-2) }
 .binding-picker select {
   max-width: 100%; min-width: 0; padding: 6px 8px; font: 12px var(--mono);

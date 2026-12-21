@@ -3,6 +3,7 @@ use super::arguments::{State, Step};
 use super::{Binding, Hop, Query, Walk};
 use crate::{db::Result, model::Kind};
 use serde::Serialize;
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
@@ -12,6 +13,28 @@ pub struct PathOptions {
     pub avoid: Vec<i64>,
     pub via: Vec<i64>,
     pub access: Access,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+struct Cost {
+    length: usize,
+    indirect: usize,
+    extra_sites: Reverse<u64>,
+}
+
+impl Cost {
+    fn add(self, step: &Step) -> Self {
+        let extra = if step.has_conditional {
+            0
+        } else {
+            step.direct_sites.saturating_sub(1)
+        };
+        Self {
+            length: self.length + 1,
+            indirect: self.indirect + usize::from(step.via.is_some()),
+            extra_sites: Reverse(self.extra_sites.0 + u64::from(extra)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
@@ -44,12 +67,44 @@ struct Search<'q, 'c> {
 }
 
 impl Search<'_, '_> {
+    fn direct_calls(&self, at: usize, hop: &mut Hop, target: i64) -> Result<()> {
+        let q = self.walk.query;
+        let mut stmt = q.conn.prepare_cached(
+            "SELECT DISTINCT file, line FROM occurrences
+                 WHERE container=?1 AND symbol=?2 AND role & 4 != 0
+                 AND (file,line) != (?3,?4) ORDER BY file, line LIMIT 65",
+        )?;
+        let mut rows = stmt.query(rusqlite::params![hop.sym.id, target, hop.file, hop.line])?;
+        while let Some(row) = rows.next()? {
+            if hop.bindings.len() == 64 {
+                hop.more_bindings = true;
+                break;
+            }
+            let file = row.get(0)?;
+            hop.bindings.push(Binding {
+                at,
+                file,
+                line: row.get(1)?,
+                path: if hop.file == Some(file) {
+                    hop.path.clone().unwrap_or_default()
+                } else {
+                    q.file_path(file)?
+                },
+                receiver: None,
+                evidence: Vec::new(),
+            });
+        }
+        Ok(())
+    }
+
     fn bindings(&self, chain: &[Step], i: usize, hop: &mut Hop) -> Result<()> {
-        if i == 0
-            || i + 1 >= chain.len()
-            || chain[i].via.is_none()
-            || !chain[i - 1].passes_argument()
-        {
+        if i + 1 >= chain.len() {
+            return Ok(());
+        }
+        if chain[i].direct_sites > 1 {
+            return self.direct_calls(i, hop, chain[i + 1].node.id);
+        }
+        if i == 0 || chain[i].via.is_none() || !chain[i - 1].passes_argument() {
             return Ok(());
         }
         let q = self.walk.query;
@@ -109,8 +164,7 @@ impl Search<'_, '_> {
         let origin = Visit::at(start.node, via);
         let mut frontier = vec![origin];
         let mut parent = HashMap::from([(origin, (origin, start))]);
-        let mut distance = HashMap::from([(origin, (0, 0))]);
-        let mut depth = 0;
+        let mut distance = HashMap::from([(origin, Cost::default())]);
         while !frontier.is_empty() {
             if let Some(&found) = frontier
                 .iter()
@@ -131,7 +185,6 @@ impl Search<'_, '_> {
                 return Ok(Some(path));
             }
             let mut layer = Vec::new();
-            depth += 1;
             for node in frontier {
                 if self.remaining == 0 {
                     return Ok(None);
@@ -150,7 +203,7 @@ impl Search<'_, '_> {
                     {
                         continue;
                     }
-                    let cost = (depth, distance[&node].1 + usize::from(step.via.is_some()));
+                    let cost = distance[&node].add(&step);
                     if distance.get(&src).is_some_and(|&d| d <= cost) {
                         continue;
                     }
@@ -208,7 +261,7 @@ impl Search<'_, '_> {
             let Some((index, _)) = candidates
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, p)| (p.len(), p.iter().filter(|e| e.via.is_some()).count()))
+                .min_by_key(|(_, p)| p.iter().fold(Cost::default(), Cost::add))
             else {
                 break;
             };
@@ -257,7 +310,8 @@ impl Query<'_> {
             Some(Kind::Function) if access == Access::Any => Users::new(),
             Some(Kind::Field | Kind::Global) => {
                 let users = self.accessors(to, access)?;
-                let sources = users.keys().copied().map(Step::direct).collect();
+                let mut sources: Vec<_> = users.keys().copied().map(Step::direct).collect();
+                sources.sort_unstable_by_key(|step| users[&step.node.id].order);
                 next.insert(State::new(to), sources);
                 users
             }

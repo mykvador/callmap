@@ -155,10 +155,19 @@ impl<'a> Query<'a> {
     }
 
     fn edges(&self, id: i64, kind: EdgeKind, incoming: bool) -> Result<Vec<(i64, u16, i64)>> {
-        let sql = if incoming {
-            "SELECT src, roles, n FROM edges WHERE dst = ?1 AND kind = ?2"
-        } else {
-            "SELECT dst, roles, n FROM edges WHERE src = ?1 AND kind = ?2"
+        let sql = match (kind, incoming) {
+            (EdgeKind::Call | EdgeKind::CallVia | EdgeKind::Holds, true) => {
+                "SELECT e.src, e.roles, e.n FROM edges e JOIN symbols s ON s.id=e.src
+                 LEFT JOIN files f ON f.id=s.file
+                 WHERE e.dst=?1 AND e.kind=?2 ORDER BY f.path, s.start, s.usr"
+            }
+            (EdgeKind::Holds, false) => {
+                "SELECT e.dst, e.roles, e.n FROM edges e JOIN symbols s ON s.id=e.dst
+                 LEFT JOIN files f ON f.id=s.file
+                 WHERE e.src=?1 AND e.kind=?2 ORDER BY f.path, s.start, s.usr"
+            }
+            (_, true) => "SELECT src, roles, n FROM edges WHERE dst = ?1 AND kind = ?2",
+            (_, false) => "SELECT dst, roles, n FROM edges WHERE src = ?1 AND kind = ?2",
         };
         let mut st = self.conn.prepare_cached(sql)?;
         let rows = st.query_map(params![id, kind as u8], |r| {

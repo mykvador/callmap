@@ -39,6 +39,7 @@ pub struct AccessSite {
 
 #[derive(Debug)]
 pub struct User {
+    pub order: usize,
     pub roles: u16,
     pub first: AccessSite,
 }
@@ -52,8 +53,9 @@ impl Query<'_> {
         let mut statement = self.conn.prepare_cached(
             "SELECT o.container, o.file, o.line, o.role
              FROM occurrences o JOIN symbols s ON s.id=o.container
+             LEFT JOIN files f ON f.id=s.file
              WHERE o.symbol=?1 AND s.kind=?2
-             ORDER BY o.container, o.file, o.start",
+             ORDER BY f.path, s.start, s.usr, o.file, o.start",
         )?;
         let mut rows = statement.query(params![target, Kind::Function as u8])?;
         while let Some(row) = rows.next()? {
@@ -70,10 +72,15 @@ impl Query<'_> {
                 line: row.get(2)?,
                 roles,
             };
+            let order = users.len();
             users
                 .entry(caller)
                 .and_modify(|u| u.roles |= roles)
-                .or_insert(User { roles, first });
+                .or_insert(User {
+                    order,
+                    roles,
+                    first,
+                });
         }
         for caller in writers {
             users.remove(&caller);

@@ -1,0 +1,139 @@
+import argparse
+from collections import defaultdict
+import hashlib
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tarfile
+import tempfile
+
+from lua import CMAKE, SHA256, run
+
+TARGETS = {
+    "lauxlib.c": ["luaL_error"],
+    "lcode.c": ["luaK_code"],
+    "ldebug.c": ["luaG_runerror"],
+    "ldo.c": ["luaD_throw", "luaD_growstack", "luaD_precall"],
+    "lfunc.c": ["luaF_newproto"],
+    "lgc.c": ["luaC_newobj"],
+    "lstring.c": ["luaS_newlstr"],
+    "ltable.c": ["luaH_new", "luaH_set"],
+    "ltm.c": ["luaT_callTM"],
+    "lvm.c": ["luaV_concat", "luaV_execute"],
+}
+EXAMPLE = """local result = {}
+local mt = {__newindex = function(_, key, value) result[key] = value end}
+local view = setmetatable({}, mt)
+for i = 1, 4 do view["item" .. i] = i * i end
+local function depth(n)
+  if n == 0 then return 0 end
+  return 1 + depth(n - 1)
+end
+assert(depth(48) == 48)
+assert(not pcall(function() return nil + 1 end))
+assert(not pcall(function() return string.rep("x", {}) end))
+assert(load("return 'a' .. 'b'")() == "ab")
+collectgarbage()
+print(result.item4)
+"""
+
+
+def observe(root, traced):
+    shutil.copytree(root / "src", traced / "src")
+    shutil.copyfile(root / "CMakeLists.txt", traced / "CMakeLists.txt")
+    shutil.copy(Path(__file__).with_name("stack_capture.c"), traced)
+    for file, names in TARGETS.items():
+        path = traced / "src" / file
+        code = path.read_text(encoding="utf8")
+        for name in names:
+            pattern = r"^\w[^;{}()\n]*\b" + name + r"\s*\([^;{}]*\)\s*\{"
+            probe = " { extern void trace_stack(void); trace_stack(); }"
+            code, count = re.subn(pattern, lambda m: m[0] + probe, code, flags=re.M)
+            assert count == 1, name
+        path.write_text(code, encoding="utf8")
+    run(traced, "cmake", "-B", "build", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug")
+    run(traced, "cmake", "--build", "build", "--target", "lua")
+    build = traced / "build"
+    (build / "example.lua").write_text(EXAMPLE, encoding="ascii")
+    result = subprocess.run([build / "lua.exe", "example.lua"], cwd=build, capture_output=True,
+                            timeout=60, check=True)
+    assert result.stdout.strip() == b"16"
+    pairs = defaultdict(set)
+    observed = set()
+    stack = []
+    for row in result.stderr.decode("ascii").splitlines():
+        tag, name, file, _ = row.split("\t")
+        assert tag == "frame"
+        stack.append(f"{name}@src/{file}")
+        if name == "main":
+            observed.add(stack[0].split("@")[0])
+            for calls in range(2, min(7, len(stack))):
+                route = tuple(reversed(stack[:calls + 1]))
+                if len(set(route)) == len(route):
+                    pairs[route[0], route[-1]].add(route)
+            stack.clear()
+    assert not stack and pairs
+    return sorted(observed), pairs
+
+
+def compare(root, binary, pairs, jobs):
+    def query(*args):
+        return json.loads(run(root, binary, *args, "--json", "."))
+
+    index = query("index", "--target", "lua", "-j", str(jobs))
+    assert index["units"] == 33 and not index["broken"] and not index["failed"]
+    cases = []
+    for (src, dst), observed in sorted(pairs.items()):
+        result = query("path", src, dst, "--limit", "5", "--indirect")
+        assert not result["limited"]
+        routes = [
+            tuple(h["sym"]["name"] + "@" + (h["sym"]["path"] or "") for h in route)
+            for route in result["routes"]
+        ]
+        cases.append({
+            "from": src, "to": dst, "first": routes[0] if routes else None,
+            "first_matches": bool(routes and routes[0] in observed),
+            "any_matches": any(r in observed for r in routes),
+        })
+    return {
+        "pairs": len(cases), "reachable": sum(c["first"] is not None for c in cases),
+        "first_matches": sum(c["first_matches"] for c in cases),
+        "any_matches": sum(c["any_matches"] for c in cases), "cases": cases,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("callmap", type=Path)
+    parser.add_argument("archive", type=Path)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--jobs", type=int, default=1)
+    args = parser.parse_args()
+    if hashlib.sha256(args.archive.read_bytes()).hexdigest() != SHA256:
+        parser.error("expected the unmodified Lua 5.4.8 source archive")
+    with tempfile.TemporaryDirectory() as tmp:
+        with tarfile.open(args.archive) as archive:
+            archive.extractall(tmp, filter="data")
+        root = Path(tmp).resolve() / "lua-5.4.8"
+        (root / "CMakeLists.txt").write_text(CMAKE, encoding="ascii")
+        observed, pairs = observe(root, root.parent / "traced")
+        print(len(observed), "targets reached,", len(pairs), "pairs", flush=True)
+        run(root, args.callmap.resolve(), "compdb", ".", "--run", "--", "-G", "Ninja",
+            "-DCMAKE_BUILD_TYPE=Debug")
+        report = {
+            "sha256": SHA256, "input": EXAMPLE, "observed_targets": observed,
+            "observed_paths": sorted(p for routes in pairs.values() for p in routes),
+        }
+        for key, binary in (("baseline", args.baseline), ("current", args.callmap)):
+            if binary is not None:
+                report[key] = score = compare(root, binary.resolve(), pairs, args.jobs)
+                (root / ".callmap").rename(root.parent / key)
+                print(key, {k: v for k, v in score.items() if k != "cases"}, flush=True)
+    args.output.write_text(json.dumps(report, indent=2) + "\n", encoding="utf8")
+
+
+if __name__ == "__main__":
+    main()

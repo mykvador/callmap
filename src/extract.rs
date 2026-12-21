@@ -120,9 +120,17 @@ struct Ctx {
     container: u32,
     slot: u32,
     role: u16,
+    conditional: bool,
 }
 
 impl Ctx {
+    fn branch(self) -> Self {
+        Self {
+            conditional: true,
+            ..self
+        }
+    }
+
     fn read(self) -> Ctx {
         Ctx {
             slot: NONE,
@@ -200,6 +208,7 @@ pub fn extract(tu: &Tu, unit: u32, root: &Path, claims: &Claims) -> TuFacts {
         .collect::<Vec<_>>();
 
     let top = Ctx {
+        conditional: false,
         container: NONE,
         slot: NONE,
         role: role::READ,
@@ -558,6 +567,7 @@ impl Extractor<'_> {
                         k,
                         Ctx {
                             container: inner,
+                            conditional: ctx.conditional,
                             slot: NONE,
                             role: role::READ,
                         },
@@ -575,6 +585,7 @@ impl Extractor<'_> {
                     c,
                     Ctx {
                         container: id,
+                        conditional: ctx.conditional,
                         slot: NONE,
                         role: role::READ,
                     },
@@ -646,9 +657,26 @@ impl Extractor<'_> {
                 };
                 self.children(c, ctx.with(slot, r));
             }
-            CXCursor_ConditionalOperator => {
+            CXCursor_ConditionalOperator
+            | CXCursor_IfStmt
+            | CXCursor_WhileStmt
+            | CXCursor_SwitchStmt => {
+                let body = if c.kind() == CXCursor_ConditionalOperator {
+                    ctx
+                } else {
+                    ctx.read()
+                };
                 for (i, k) in c.children().into_iter().enumerate() {
-                    self.walk(k, if i == 0 { ctx.read() } else { ctx });
+                    self.walk(k, if i == 0 { ctx.read() } else { body.branch() });
+                }
+            }
+            CXCursor_ForStmt => {
+                let children = c.children();
+                if let Some((body, setup)) = children.split_last() {
+                    for &expr in setup {
+                        self.walk(expr, ctx.read());
+                    }
+                    self.walk(*body, ctx.read().branch());
                 }
             }
             CXCursor_ArraySubscriptExpr => {
@@ -730,6 +758,7 @@ impl Extractor<'_> {
             }
         }
         let ctx = Ctx {
+            conditional: false,
             container: id,
             slot: NONE,
             role: role::READ,
@@ -760,6 +789,7 @@ impl Extractor<'_> {
                     k,
                     Ctx {
                         container,
+                        conditional: ctx.conditional,
                         slot: NONE,
                         role: role::READ,
                     },
@@ -768,6 +798,7 @@ impl Extractor<'_> {
                     k,
                     Ctx {
                         container,
+                        conditional: ctx.conditional,
                         slot: id,
                         role: role::READ,
                     },
@@ -869,7 +900,14 @@ impl Extractor<'_> {
         let name = self.local_spelling(r, id);
         let calling = ctx.role & role::CALL != 0;
         match kind {
-            Kind::Function if calling => self.occur(loc, &name, id, role::CALL, ctx.container),
+            Kind::Function if calling => {
+                let role = if ctx.conditional {
+                    role::CALL | role::CONDITIONAL
+                } else {
+                    role::CALL
+                };
+                self.occur(loc, &name, id, role, ctx.container);
+            }
             Kind::Function => {
                 self.occur(loc, &name, id, role::ADDR, ctx.container);
                 self.assign(Some(loc), ctx.slot, id, ctx.container);
@@ -1016,6 +1054,10 @@ impl Extractor<'_> {
                 let slot = self.slot_of(*lhs);
                 self.walk(*lhs, ctx.with(NONE, role::WRITE));
                 self.walk(*rhs, ctx.with(slot, role::READ));
+            }
+            CXBinaryOperator_LAnd | CXBinaryOperator_LOr => {
+                self.walk(*lhs, ctx.read());
+                self.walk(*rhs, ctx.read().branch());
             }
             CXBinaryOperator_Comma => {
                 self.walk(*lhs, ctx.read());

@@ -54,7 +54,8 @@ export function chooseBindings(route: Hop[], query: URLSearchParams) {
       query.delete("proof");
       refresh();
     };
-    return h("label", { class: "binding-picker" }, "Call site", select);
+    const count = entries.length + 1 + (hop.more_bindings ? "+" : "");
+    return h("label", { class: "binding-picker" }, hop.via ? "Call site" : count + " call sites", select);
   }
   return { hops, picker, selected };
 }

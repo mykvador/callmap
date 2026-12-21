@@ -396,7 +396,7 @@ export function pathView(
                     return button;
                   }),
                 )
-              : null,
+              : picker(i, () => show(active, i)),
           );
           steps.append(step);
           return source;

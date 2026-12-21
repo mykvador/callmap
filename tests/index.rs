@@ -709,6 +709,10 @@ fn upgrading_keeps_bookmarks_and_refuses_to_overwrite_a_newer_index() {
     index(&root);
     assert_eq!(old, identity());
     assert_eq!(calls, edges(&root));
+    version(13);
+    index(&root);
+    assert_eq!(old, identity());
+    assert_eq!(calls, edges(&root));
     version(999);
     let result = Command::new(env!("CARGO_BIN_EXE_callmap"))
         .arg("index")
@@ -898,6 +902,86 @@ fn refresh_reuses_commands_and_invalidates_on_flags_and_file_changes() {
     db("-DON", true);
     assert_eq!(refresh(2)["units"], 2);
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[test]
+fn repeated_call_sites_break_ties_after_length_and_directness() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let file = root.join("rank.c");
+    let code = r#"void leaf(void) {}
+void rare(void) { leaf(); }
+void twice(void) { leaf(); leaf(); }
+void common(void) { leaf(); }
+void (*pointer)(void) = leaf;
+void indirect(void) { pointer(); }
+void entry(void) {
+    rare();
+    twice();
+    common();
+    common();
+    common();
+    indirect(); indirect(); indirect(); indirect();
+}
+void short_route(void) { entry(); leaf(); }
+void gated(int n) {
+    twice();
+    if (n) {
+        common();
+        common();
+        common();
+    }
+    switch (n) {
+    case 1: rare(); break;
+    case 2: rare(); break;
+    case 3: rare(); break;
+    }
+}
+"#;
+    std::fs::write(&file, code).unwrap();
+    index(root);
+    let paths = |from: &str, limit: &str| {
+        let output = Command::new(env!("CARGO_BIN_EXE_callmap"))
+            .args([
+                "path",
+                from,
+                "leaf",
+                "--indirect",
+                "--limit",
+                limit,
+                "--json",
+            ])
+            .arg(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let data: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        data["routes"].as_array().unwrap().clone()
+    };
+    let routes = paths("entry", "5");
+    let order: Vec<_> = routes
+        .iter()
+        .map(|p| p[1]["sym"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(order, ["common", "twice", "rare", "indirect"]);
+    assert_eq!(paths("entry", "1")[0], routes[0]);
+    assert_eq!(paths("short_route", "5")[0].as_array().unwrap().len(), 2);
+    let gated = paths("gated", "5");
+    assert_eq!(gated[0][1]["sym"]["name"], "twice");
+    assert_eq!(gated.len(), 3);
+    let entry = &routes[0][0];
+    assert_eq!(entry["line"], 10);
+    assert_eq!(entry["bindings"][0]["at"], 0);
+    assert_eq!(entry["bindings"][0]["line"], 11);
+    assert_eq!(entry["bindings"][1]["line"], 12);
+    assert!(routes[1][1]["bindings"].is_null());
+    std::fs::write(&file, code.replace("    common();\n", "")).unwrap();
+    index(root);
+    assert_eq!(paths("entry", "5")[0][1]["sym"]["name"], "twice");
 }
 
 #[test]

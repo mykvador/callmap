@@ -1,6 +1,6 @@
 use super::{Assignment, CallSite, Hop, Query, Table, Walk};
 use crate::db::Result;
-use crate::model::{EdgeKind, Kind};
+use crate::model::{EdgeKind, Kind, role};
 use rusqlite::{OptionalExtension, params};
 use std::collections::HashSet;
 
@@ -37,6 +37,8 @@ struct Argument {
 pub(super) struct Step {
     pub node: State,
     pub via: Option<CallSite>,
+    pub direct_sites: u32,
+    pub has_conditional: bool,
     argument: Option<Argument>,
 }
 
@@ -45,6 +47,8 @@ impl Step {
         Self {
             node: State::new(id),
             via: None,
+            direct_sites: 0,
+            has_conditional: false,
             argument: None,
         }
     }
@@ -94,7 +98,7 @@ impl Step {
 impl Walk<'_, '_> {
     pub(super) fn incoming(&mut self, state: State) -> Result<Vec<Step>> {
         let mut out = Vec::new();
-        for (caller, _, _) in self.query.edges(state.id, EdgeKind::Call, true)? {
+        for (caller, roles, count) in self.query.edges(state.id, EdgeKind::Call, true)? {
             match state.required {
                 Some(
                     need @ Required {
@@ -102,7 +106,11 @@ impl Walk<'_, '_> {
                     },
                 ) => self.pass_receiver(caller, need, field, &mut out)?,
                 Some(need) => self.pass(caller, state.id, need, &mut out)?,
-                None => out.push(Step::direct(caller)),
+                None => out.push(Step {
+                    direct_sites: count as u32,
+                    has_conditional: roles & role::CONDITIONAL != 0,
+                    ..Step::direct(caller)
+                }),
             }
         }
         if self.pointers {
@@ -129,6 +137,8 @@ impl Walk<'_, '_> {
                             out.push(Step {
                                 node,
                                 via: Some(site),
+                                direct_sites: 0,
+                                has_conditional: false,
                                 argument: None,
                             });
                         }
@@ -181,6 +191,8 @@ impl Walk<'_, '_> {
             out.push(Step {
                 node,
                 via: None,
+                direct_sites: 0,
+                has_conditional: false,
                 argument: Some(Argument {
                     slot: need.slot,
                     value,
@@ -226,6 +238,8 @@ impl Walk<'_, '_> {
             out.push(Step {
                 node,
                 via: None,
+                direct_sites: 0,
+                has_conditional: false,
                 argument: Some(Argument {
                     slot: need.slot,
                     value,

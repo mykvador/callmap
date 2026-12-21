@@ -53,6 +53,7 @@ pub mod role {
     pub const EXPAND: u16 = 1 << 7;
     pub const INCLUDE: u16 = 1 << 8;
     pub const MACRO: u16 = 1 << 9;
+    pub const CONDITIONAL: u16 = 1 << 10;
 }
 
 pub mod flag {

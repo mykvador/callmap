@@ -141,8 +141,15 @@ fn handle(app: &App, conn: &Connection, addr: SocketAddr, req: Request) {
     } else {
         path.trim_start_matches('/')
     };
-    let resp = match assets::get(name).or_else(|| {
-        (!name.contains('.'))
+    let versioned = name.strip_prefix(assets::PREFIX);
+    let asset = versioned.unwrap_or(name);
+    let cache = if versioned.is_some() && asset != "index.html" {
+        "private, max-age=31536000, immutable"
+    } else {
+        "no-cache"
+    };
+    let resp = match assets::get(asset).or_else(|| {
+        (versioned.is_none() && !name.contains('.'))
             .then(|| assets::get("index.html"))
             .flatten()
     }) {
@@ -150,7 +157,7 @@ fn handle(app: &App, conn: &Connection, addr: SocketAddr, req: Request) {
             200.into(),
             vec![
                 header("Content-Type", mime),
-                header("Cache-Control", "no-cache"),
+                header("Cache-Control", cache),
                 header("X-Content-Type-Options", "nosniff"),
                 header("Referrer-Policy", "no-referrer"),
                 header(
@@ -161,14 +168,14 @@ fn handle(app: &App, conn: &Connection, addr: SocketAddr, req: Request) {
                     ),
                 ),
             ],
-            Cursor::new(bytes.to_vec()),
+            Cursor::new(bytes),
             Some(bytes.len()),
             None,
         ),
         None => Response::new(
             404.into(),
             vec![],
-            Cursor::new(b"not found".to_vec()),
+            Cursor::new(b"not found".as_slice()),
             Some(9),
             None,
         ),

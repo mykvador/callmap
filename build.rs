@@ -1,4 +1,5 @@
 use std::fmt::Write;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 
 const SHIPPED: &[(&str, &str)] = &[
@@ -29,6 +30,8 @@ fn main() {
     collect(&web, &mut files);
     files.sort();
 
+    let mut version = DefaultHasher::new();
+    let mut page = std::fs::read_to_string(web.join("index.html")).unwrap();
     let mut out = String::from(
         "pub fn get(name: &str) -> Option<(&'static [u8], &'static str)> {\n    match name {\n",
     );
@@ -41,6 +44,12 @@ fn main() {
             (source.strip_prefix(&web).unwrap().to_owned(), source)
         };
         let key = name.to_string_lossy().replace('\\', "/");
+        if key == "index.html" {
+            continue;
+        }
+        key.hash(&mut version);
+        std::fs::read(&path).unwrap().hash(&mut version);
+        page = page.replace(&format!("=\"{key}\""), &format!("=\"__STATIC__{key}\""));
         let ext = name.extension().and_then(|e| e.to_str()).unwrap_or("");
         let mime = SHIPPED.iter().find(|(kind, _)| *kind == ext).unwrap().1;
         writeln!(
@@ -49,7 +58,16 @@ fn main() {
         )
         .unwrap();
     }
+    let prefix = format!("static/{:016x}/", version.finish());
+    let index = output.join("index.html");
+    std::fs::write(&index, page.replace("__STATIC__", &prefix)).unwrap();
+    writeln!(
+        out,
+        "        \"index.html\" => Some((include_bytes!({index:?}), \"text/html; charset=utf-8\")),"
+    )
+    .unwrap();
     out.push_str("        _ => None,\n    }\n}\n");
+    writeln!(out, "pub const PREFIX: &str = {prefix:?};").unwrap();
 
     let dest = output.join("assets.rs");
     std::fs::write(dest, out).unwrap();

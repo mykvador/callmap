@@ -35,6 +35,14 @@ def choose(page, target, name):
 
 def check_routes(page, url):
     page.goto(url + "#/")
+    if url.startswith("http"):
+        script = page.locator('script[type="module"]').get_attribute("src")
+        assert script.startswith("static/") and script.endswith("/js/main.js")
+        cached = page.request.get(url + script)
+        assert cached.ok and "immutable" in cached.headers["cache-control"]
+        assert "immutable" not in page.request.get(url).headers["cache-control"]
+        assert page.request.get(url + "api/status").headers["cache-control"] == "no-store"
+        assert page.request.get(url + script.replace("static/", "static/missing/")).status == 404
     panel = page.locator(".examples")
     expect(panel).to_contain_text("device.refs")
     expect(page.locator(".row.at")).to_contain_text("dev->refs++")

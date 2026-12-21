@@ -8,7 +8,7 @@ import { access, label } from "./names.ts";
 import { tool } from "./icons.ts";
 import { playback, type Frame } from "./playback.ts";
 import { chooseBindings } from "./bindings.ts";
-import { routeTabs } from "./routes.ts";
+import { routeTabs, searchButton } from "./routes.ts";
 import { stackBindings, stackInput } from "./stack.ts";
 import { binding, describe, report, siteCounts, type Traces } from "./traces.ts";
 import { download } from "./flow-export.ts";
@@ -227,7 +227,7 @@ export function pathView(
       }
       run.disabled = false;
       const requested = Number(query.get("route"));
-      let limit = requested >= 5 ? 10 : 5;
+      let limit = exact || !query.has("route") ? 1 : requested >= 5 ? 10 : 5;
       const searchRoutes = (count: number) =>
         api.routes(from, to, indirect, skipped, mode.value, exact ? frames : stops.ids, exact, count);
       const [response, ignored] = await Promise.all([
@@ -306,19 +306,21 @@ export function pathView(
           current?.scrollIntoView({ block: "nearest", inline: "nearest" });
         };
         const more = async () => {
-          const next = await searchRoutes(10);
+          const size = limit === 1 ? 5 : 10;
+          const next = await searchRoutes(size);
           if (stamp !== version || !tabs.isConnected) return;
-          limit = 10;
+          limit = size;
           limited = next.limited;
           if (next.routes.length > routes.length) {
             const firstNew = routes.length;
             routes = next.routes;
-            choose(firstNew);
+            if (size === 10) choose(firstNew);
+            else {
+              show(active);
+              result.querySelector<HTMLButtonElement>('.route-tabs [aria-pressed="true"]')?.focus();
+            }
           } else {
             show(active);
-            if (!limited) result.querySelector(".route-tabs")?.append(
-              h("small", { role: "status" }, "All available paths shown."),
-            );
           }
         };
         const canExpand = limit === 5 && !limited && routes.length === 5;
@@ -335,6 +337,15 @@ export function pathView(
           count === 0 ? "Same function" : count + " " + unit + (count === 1 ? "" : "s"),
           h("small", null, exact ? check : hops.some((s) => s.via) ? "Possible path" : "Direct path"),
         );
+        if (!exact && count > 0 && !limited) {
+          if (limit === 1) {
+            summary.append(searchButton("Compare paths", more));
+          } else if (routes.length === 1) {
+            summary.append(h("span", { class: "only-path", role: "status" }, "Only path found"));
+          } else if (limit === 10 && routes.length <= 5) {
+            tabs.append(h("small", { role: "status" }, "All available paths shown."));
+          }
+        }
         function updateHash() {
           const hash = location.hash.split("?")[0] + (query.size ? "?" + query : "");
           if (hash !== location.hash) history.replaceState(history.state, "", hash);

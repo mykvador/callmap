@@ -46,8 +46,10 @@ step. On a phone, use **Edit** to change the endpoints and stops.
 
 The shortest route comes first. Ties favour fewer pointer calls, then
 repeated direct calls outside branches and fewer conditional calls.
-Each tab names a function that helps distinguish that path. **More paths**
-expands the first five results to at most ten.
+Callmap opens one path immediately. **Compare paths** searches for up to
+five routes, keeping the current step selected. Each tab names a function
+that distinguishes its route where possible. **More paths** expands the
+list to at most ten.
 Enable **Include possible pointer calls** for callbacks.
 Open **Why?** on a dashed step to inspect the assignments. When the same
 function is called from several lines, choose a **Call site**. Bookmarks

@@ -21,6 +21,21 @@ export function branches(routes: Hop[][]) {
   });
 }
 
+export function searchButton(label: string, search: () => Promise<void>) {
+  const button = h("button", { class: "more-paths" }, label);
+  button.onclick = async () => {
+    button.disabled = true;
+    button.textContent = "Searching…";
+    try {
+      await search();
+    } catch {
+      button.textContent = "Retry search";
+      button.disabled = false;
+    }
+  };
+  return button;
+}
+
 export function routeTabs(
   routes: Hop[][],
   active: number,
@@ -43,23 +58,10 @@ export function routeTabs(
         onclick: () => choose(i),
       },
       "Path " + (i + 1),
-      h("span", null, count + " · " + kind),
+      h("span", null, kind + " · " + count + (count === 1 ? " step" : " steps")),
       labels[i] ? h("small", null, labels[i]) : null,
     ));
   });
-  if (more) {
-    const button = h("button", { class: "more-paths" }, "More paths");
-    button.onclick = async () => {
-      button.disabled = true;
-      button.textContent = "Searching…";
-      try {
-        await more();
-      } catch {
-        button.textContent = "Retry search";
-        button.disabled = false;
-      }
-    };
-    tabs.append(button);
-  }
+  if (more) tabs.append(searchButton("More paths", more));
   return tabs;
 }

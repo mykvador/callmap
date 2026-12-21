@@ -230,12 +230,17 @@
   .playback .tool { min-width: 36px; min-height: 36px }
 }
 
+.journey h2 { flex-wrap: wrap }
+.journey h2 .more-paths, .only-path { font: 500 13px/20px var(--sans); color: var(--ink-2) }
+.journey h2 .more-paths { color: var(--accent); padding: 4px 0 }
+.journey h2 .more-paths:hover { text-decoration: underline }
 .journey .route-tabs { align-items: stretch }
 .journey .route-tabs button { min-width: 0; text-align: left }
 .route-tabs button small {
   display: block; font: 12px/18px var(--mono); margin-top: 4px; max-width: 166px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2);
 }
+.journey .route-tabs button[aria-pressed=false]:hover { background: var(--panel); border-color: var(--rule-2) }
 .route-tabs button[aria-pressed=true] small, .journey .route-tabs .more-paths { color: var(--accent) }
 .route-tabs .more-paths { text-align: center }
 .route-tabs > small { align-self: center; color: var(--ink-2) }

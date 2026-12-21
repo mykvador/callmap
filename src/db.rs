@@ -12,7 +12,7 @@ use occurrences::{Occurrences, Site};
 
 pub type Result<T> = rusqlite::Result<T>;
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -139,7 +139,7 @@ pub fn open_rw(path: &Path) -> std::result::Result<Connection, Box<dyn std::erro
             "INSERT INTO symbols SELECT * FROM old_symbols;
              DROP TABLE old_symbols;",
         )?;
-    } else if matches!(version, 12..=14) {
+    } else if matches!(version, 12..=15) {
         tx.execute_batch(SCHEMA)?;
     } else if version != SCHEMA_VERSION {
         tx.execute_batch(
@@ -161,6 +161,9 @@ pub fn open_rw(path: &Path) -> std::result::Result<Connection, Box<dyn std::erro
             )",
             [Kind::Function as u8],
         )?;
+    }
+    if matches!(version, 14..=15) {
+        place_symbols(&tx, true)?;
     }
     if version != SCHEMA_VERSION {
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -511,8 +514,9 @@ pub fn track_changes(conn: &Connection) -> Result<()> {
          BEGIN
              UPDATE meta SET value=value-1 WHERE key='symbol_count';
          END;
-         CREATE TEMP TRIGGER changed_location AFTER UPDATE OF file,line,start ON main.symbols
+         CREATE TEMP TRIGGER changed_location AFTER UPDATE OF file,line,start,flags ON main.symbols
          WHEN old.file IS NOT new.file OR old.line IS NOT new.line OR old.start IS NOT new.start
+              OR old.flags != new.flags
          BEGIN
              INSERT OR IGNORE INTO placed VALUES (new.id);
          END;",
@@ -688,6 +692,30 @@ pub fn place_symbols(conn: &Connection, full: bool) -> Result<()> {
             flag::DEFINED
         ])?;
     }
+    anchor_implicit_parameters(conn, full)
+}
+
+fn anchor_implicit_parameters(conn: &Connection, full: bool) -> Result<()> {
+    let scope = if full {
+        ""
+    } else {
+        "AND s.id IN (
+            SELECT symbol FROM placed UNION ALL SELECT symbol FROM touched
+            UNION ALL SELECT c.id FROM placed t CROSS JOIN symbols c ON c.parent=t.symbol
+        )"
+    };
+    conn.execute(
+        &format!(
+            "UPDATE symbols AS s SET file=p.file, line=p.line, start=p.start
+             FROM symbols AS p WHERE s.parent=p.id AND s.kind=?1 {scope}
+             AND (s.file IS NOT p.file OR s.line IS NOT p.line OR s.start IS NOT p.start)
+             AND NOT EXISTS (
+                 SELECT 1 FROM occurrences o INDEXED BY declarations
+                 WHERE o.symbol=s.id AND o.role & 3 != 0
+             )"
+        ),
+        [Kind::Param as u8],
+    )?;
     Ok(())
 }
 

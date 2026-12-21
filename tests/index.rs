@@ -798,6 +798,63 @@ fn upgrading_keeps_bookmarks_and_refuses_to_overwrite_a_newer_index() {
 }
 
 #[test]
+fn refresh_keeps_unnamed_callback_slots_at_their_prototype() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let db = root.join(".callmap/index.db");
+    let file = root.join("caller.c");
+    let source =
+        "void install(void (*)(void));\nvoid run(void) {}\nvoid enter(void) { install(run); }\n";
+    std::fs::write(&file, source).unwrap();
+    std::fs::write(root.join("other.c"), "void other(void) {}\n").unwrap();
+    let check = |line: i64| {
+        index(root);
+        let conn = Connection::open(&db).unwrap();
+        let slot = conn
+            .query_row(
+                "SELECT s.id, s.line, s.file=p.file, s.start=p.start FROM symbols s
+             JOIN symbols p ON p.id=s.parent WHERE s.kind=10 AND p.name='install'",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, i64>(1)?,
+                        row.get::<_, bool>(2)?,
+                        row.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .unwrap();
+        assert_eq!((slot.1, slot.2, slot.3), (line, true, true));
+        slot.0
+    };
+    let id = check(1);
+    {
+        let conn = Connection::open(&db).unwrap();
+        conn.execute_batch(
+            "UPDATE symbols SET file=NULL,line=NULL,start=NULL WHERE kind=10;
+             UPDATE symbols SET flags=flags & ~2 WHERE name='enter';
+             PRAGMA user_version=15;",
+        )
+        .unwrap();
+    }
+    assert_eq!(id, check(1));
+    assert_eq!(
+        Connection::open(&db)
+            .unwrap()
+            .query_row(
+                "SELECT flags & 2 FROM symbols WHERE name='enter'",
+                [],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+        2
+    );
+    std::fs::write(&file, format!("\n\n{source}")).unwrap();
+    assert_eq!(id, check(3));
+}
+
+#[test]
 fn upgrade_refreshes_only_units_with_pointer_calls_and_keeps_saved_ids() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();

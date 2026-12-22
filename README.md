@@ -4,6 +4,10 @@ Follow a call through an unfamiliar C project, all the way to a callback
 or the line that changes a struct field. Callmap keeps the route next to
 the source as you explore. It runs locally and stores its index in SQLite.
 
+**Download** · [Windows x64](https://github.com/mykvador/callmap/releases/latest/download/callmap-windows-x64.zip) · [Linux x64](https://github.com/mykvador/callmap/releases/latest/download/callmap-linux-x64.tar.gz) · [macOS Apple Silicon](https://github.com/mykvador/callmap/releases/latest/download/callmap-macos-arm64.tar.gz)
+
+[Try the offline demo](https://github.com/mykvador/callmap/releases/latest/download/callmap-demo.html) · [Release notes and checksums](https://github.com/mykvador/callmap/releases/latest)
+
 ![Following ksys_write to the ext4 write callback and its assignment in Linux 6.12](docs/linux-call-path.gif)
 
 In [Linux 6.12](https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-6.12.tar.xz),
@@ -14,7 +18,8 @@ Open **Why?** to see where ext4 assigns `file_operations.write_iter` in
 
 ## Try it
 
-Open `callmap-demo.html` in a browser to explore the small
+Download [`callmap-demo.html`](https://github.com/mykvador/callmap/releases/latest/download/callmap-demo.html)
+and open it in a browser to explore the small
 [devices example](tests/fixtures/devices) offline. Press **Play path** above
 the source or step forward with **J**. At `dispatch` the viewer opens
 **Why?** and visits the two assignments linking `handler` to `on_event`.
